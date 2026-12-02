@@ -341,19 +341,32 @@ export function getDeviceFingerprint(): string {
 }
 
 // Image compression to Data URL (canvas-based)
-export function fileToCompressedDataURL(file: File): Promise<string> {
+// 'excuse': giữ độ nét cao (~850-1000px, tối đa ~90KB) để đọc rõ chữ viết tay trên đơn xin phép
+// 'proxy': nén gọn nhẹ (~33KB) cho ảnh điểm danh hộ nhận diện khuôn mặt & lớp học
+export function fileToCompressedDataURL(
+  file: File,
+  mode: 'proxy' | 'excuse' = 'proxy'
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
       const img = new Image();
       img.onload = () => {
-        const presets = [
-          { w: 700, q: 0.6 },
-          { w: 500, q: 0.5 },
-          { w: 380, q: 0.4 },
-          { w: 260, q: 0.3 },
-        ];
-        const MAX_LEN = 45000;
+        const presets =
+          mode === 'excuse'
+            ? [
+                { w: 1000, q: 0.72 },
+                { w: 850, q: 0.65 },
+                { w: 720, q: 0.58 },
+                { w: 600, q: 0.5 },
+              ]
+            : [
+                { w: 700, q: 0.6 },
+                { w: 500, q: 0.5 },
+                { w: 380, q: 0.4 },
+                { w: 260, q: 0.3 },
+              ];
+        const MAX_LEN = mode === 'excuse' ? 125000 : 45000;
         let result = '';
         for (const p of presets) {
           const scale = Math.min(1, p.w / img.width);

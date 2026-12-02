@@ -17,7 +17,7 @@ import {
   setRoster,
   getMasterPin,
 } from '../utils/storage';
-import { syncSaveRoster, syncSaveClassPin } from '../utils/firestoreSync';
+import { syncSaveRoster, syncSaveClassPin, syncFetchClassPin } from '../utils/firestoreSync';
 
 interface TeacherLockScreenProps {
   onSuccess: (lop: string, isMaster: boolean) => void;
@@ -61,7 +61,13 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     };
   }, [selectedLop]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (selectedLop) {
+      syncFetchClassPin(selectedLop);
+    }
+  }, [selectedLop]);
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
@@ -73,6 +79,10 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     if (!pin.trim()) {
       setErrorMsg('Vui lòng nhập mã PIN hoặc Mật khẩu Giáo viên.');
       return;
+    }
+
+    if (selectedLop) {
+      await syncFetchClassPin(selectedLop);
     }
 
     // Check with class pin or master pin

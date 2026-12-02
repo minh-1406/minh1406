@@ -38,7 +38,15 @@ import {
   detectMockLocation,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule } from '../types';
-import { syncSaveDayData, syncAppendClassLog, syncGetSpecialRules, syncSavePendingDevice, syncGetPendingDevices } from '../utils/firestoreSync';
+import {
+  syncAtomicAttendanceUpdate,
+  syncSaveSingleStudentRecord,
+  syncStudentClassData,
+  syncStudentSelfCheckins,
+  syncGetDayData,
+  syncAppendClassLog,
+  syncSavePendingDevice,
+} from '../utils/firestoreSync';
 import { getSafePhotoCaptureTime, verifyPhotoExifDateSafe, checkDuplicatePhotoInClass } from '../utils/exifHelper';
 
 interface StudentViewProps {
@@ -260,10 +268,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
           const submitNow = Date.now();
           const capTime = monitorPhotoCaptureTime || format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
 
-          freshDay.records[selectedProxyStudentId] = {
+          const proxyRecord = {
             name: targetStudent?.name || selectedProxyStudentId,
-            status: 'proxy_pending',
-            checkinSource: 'monitor_proxy',
+            status: 'proxy_pending' as AttendanceStatus,
+            checkinSource: 'monitor_proxy' as const,
             checkinTime: submitNow,
             distance,
             proxyPhoto: monitorPhotoPreview,
@@ -275,8 +283,22 @@ export const StudentView: React.FC<StudentViewProps> = ({
             lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (Cách lớp ~${Math.round(distance)}m, Chờ GVCN duyệt)`,
           };
 
-          setDayData(selectedLop, today, freshDay);
-          await syncSaveDayData(selectedLop, today, freshDay);
+          const txRes = await syncAtomicAttendanceUpdate({
+            lop: selectedLop,
+            date: today,
+            studentId: selectedProxyStudentId,
+            mode: 'monitor_proxy',
+            record: proxyRecord,
+          });
+
+          if (!txRes.ok) {
+            setMonitorStatus({
+              type: 'err',
+              msg: txRes.message || `Không thể gửi điểm danh hộ cho ${targetStudent?.name}.`,
+            });
+            setIsSubmittingMonitor(false);
+            return;
+          }
 
           setMonitorStatus({
             type: 'ok',
@@ -414,6 +436,23 @@ export const StudentView: React.FC<StudentViewProps> = ({
     updateInfoAndMatchStudent();
   }, [selectedLop, studentId]);
 
+  useEffect(() => {
+    if (!selectedLop) return;
+    syncStudentClassData(selectedLop);
+  }, [selectedLop]);
+
+  useEffect(() => {
+    const cleanId = studentId.trim();
+    if (!selectedLop || !cleanId) return;
+    const timer = setTimeout(() => {
+      syncStudentSelfCheckins(selectedLop, cleanId);
+      if (isCurrentStudentMonitor) {
+        syncGetDayData(selectedLop, localDateKey());
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [selectedLop, studentId, isCurrentStudentMonitor]);
+
   // Handle Check-in
   const handleCheckin = () => {
     const cleanId = studentId.trim();
@@ -548,10 +587,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
             const freshDay = getDayData(selectedLop, today);
             const penaltyMsg = `Vi phạm nghiêm trọng: Dùng thiết bị vừa điểm danh cho học sinh ${prevStudentId} để điểm danh hộ gian lận`;
 
-            freshDay.records[cleanId] = {
+            const fraudRecord = {
               name: cleanName || cleanId,
-              status: 'absent',
-              checkinSource: 'gps',
+              status: 'absent' as AttendanceStatus,
+              checkinSource: 'gps' as const,
               checkinTime: Date.now(),
               distance,
               flagged: true,
@@ -561,8 +600,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
               lastUpdatedByTeacherAt: Date.now(),
               lastUpdatedAction: 'Hệ thống tự động KHÓA VẮNG KHÔNG PHÉP (Vi phạm: Trùng thiết bị điểm danh hộ)',
             };
+            freshDay.records[cleanId] = fraudRecord;
             setDayData(selectedLop, today, freshDay);
-            syncSaveDayData(selectedLop, today, freshDay);
+            syncSaveSingleStudentRecord(selectedLop, today, cleanId, fraudRecord);
             syncAppendClassLog(selectedLop, {
               actorRole: 'student',
               actorName: cleanName || cleanId,
@@ -614,38 +654,55 @@ export const StudentView: React.FC<StudentViewProps> = ({
             sSet(historyKey, history);
           }
 
+          const isLate = nowTime > cfg.endTime;
+          const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
+          const checkinTs = Date.now();
+
+          const txRes = await syncAtomicAttendanceUpdate({
+            lop: selectedLop,
+            date: today,
+            studentId: cleanId,
+            mode: 'student_gps',
+            record: {
+              name: cleanName || cleanId,
+              status: attStatus,
+              checkinSource: 'gps',
+              checkinTime: checkinTs,
+              distance,
+              flagged,
+              flagReason,
+            },
+          });
+
+          if (!txRes.ok) {
+            setCheckinStatus({
+              type: 'err',
+              msg: txRes.message || 'Không thể ghi nhận điểm danh lúc này.',
+            });
+            setIsCheckingIn(false);
+            return;
+          }
+
           deviceUsage[fp] = cleanId;
           sSet(deviceUsageKey, deviceUsage);
 
-          const freshDay = getDayData(selectedLop, today);
-          const isLate = nowTime > cfg.endTime;
-          const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
-
-          freshDay.records[cleanId] = {
-            name: cleanName || cleanId,
-            status: attStatus,
-            checkinSource: 'gps',
-            checkinTime: Date.now(),
-            distance,
-            flagged,
-            flagReason,
-          };
-          setDayData(selectedLop, today, freshDay);
-          syncSaveDayData(selectedLop, today, freshDay);
+          const supersedeNote = txRes.supersededProxy
+            ? ' (Hệ thống đã tự động ưu tiên lượt tự điểm danh GPS của bạn thay cho lượt BCS điểm danh hộ gửi cùng lúc.)'
+            : '';
 
           if (flagged) {
             setCheckinStatus({
               type: 'flag',
-              msg: isLate
+              msg: (isLate
                 ? `Đã ghi nhận ĐI MUỘN (quá giờ ${cfg.endTime}), cần giáo viên xác minh: ${flagReason}`
-                : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ, cần giáo viên xác minh: ${flagReason}`,
+                : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ, cần giáo viên xác minh: ${flagReason}`) + supersedeNote,
             });
           } else {
             setCheckinStatus({
               type: 'ok',
-              msg: isLate
-                ? `Điểm danh thành công lúc ${fmtTime(Date.now())}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +10 phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m.`
-                : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(Date.now())}. Cách lớp ${Math.round(distance)}m.`,
+              msg: (isLate
+                ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +10 phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m.`
+                : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m.`) + supersedeNote,
             });
           }
         } catch (e: any) {
@@ -738,7 +795,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       let photoDataUrl: string | null = null;
       let photoCaptureTime: string | null = null;
       if (excusePhotoFile) {
-        photoDataUrl = await fileToCompressedDataURL(excusePhotoFile);
+        photoDataUrl = excusePhotoPreview || (await fileToCompressedDataURL(excusePhotoFile, 'excuse'));
         photoCaptureTime = await getSafePhotoCaptureTime(excusePhotoFile);
 
         const dupCheck = checkDuplicatePhotoInClass(selectedLop, excuseDate, cleanId, photoDataUrl);
@@ -755,9 +812,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
       const maxDays = getMaxLateDays();
       const supplementDeadline = calculateSupplementDeadline(excuseDate, maxDays);
       const freshDay = getDayData(selectedLop, excuseDate);
-      freshDay.records[cleanId] = {
+      const excuseRecord = {
         name: cleanName || cleanId,
-        status: 'excused_pending',
+        status: 'excused_pending' as AttendanceStatus,
         excuseReason: cleanReason,
         excusePhoto: photoDataUrl,
         excusePhotoCaptureTime: photoCaptureTime,
@@ -769,8 +826,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
           ? `Học sinh gửi đơn diện Nợ đơn (Hạn BGH: ${supplementDeadline})`
           : `Học sinh gửi đơn kèm ảnh minh chứng`,
       };
+      freshDay.records[cleanId] = excuseRecord;
       setDayData(selectedLop, excuseDate, freshDay);
-      await syncSaveDayData(selectedLop, excuseDate, freshDay);
+      await syncSaveSingleStudentRecord(selectedLop, excuseDate, cleanId, excuseRecord);
 
       setExcuseStatus({
         type: 'ok',
@@ -808,7 +866,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     if (!file) return;
     setSupplementFile(file);
     try {
-      const compressed = await fileToCompressedDataURL(file);
+      const compressed = await fileToCompressedDataURL(file, 'excuse');
       setSupplementPreview(compressed);
       const cap = await getSafePhotoCaptureTime(file);
       setSupplementCaptureTime(cap);
@@ -827,7 +885,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
     try {
       const captureTime = supplementCaptureTime || format24hDateTime(supplementFile.lastModified);
-      const compressedDataUrl = supplementPreview || (await fileToCompressedDataURL(supplementFile));
+      const compressedDataUrl = supplementPreview || (await fileToCompressedDataURL(supplementFile, 'excuse'));
 
       const dupCheck = checkDuplicatePhotoInClass(selectedLop, supplementModalDate, cleanId, compressedDataUrl);
       if (dupCheck.isDuplicate) {
@@ -851,7 +909,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         rec.lastUpdatedAction = `Học sinh đã bổ sung ảnh đơn nợ cho ngày ${fmtDateVN(supplementModalDate)} (Chụp: ${captureTime})`;
 
         setDayData(selectedLop, supplementModalDate, freshDay);
-        await syncSaveDayData(selectedLop, supplementModalDate, freshDay);
+        await syncSaveSingleStudentRecord(selectedLop, supplementModalDate, cleanId, rec);
         syncAppendClassLog(selectedLop, {
           actorRole: 'student',
           actorName: rec.name,
@@ -891,7 +949,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       setCheckinStatus({ type: 'wait', msg: 'Đang xử lý và trích xuất EXIF ảnh đơn bổ sung...' });
       const captureTime = await getSafePhotoCaptureTime(file);
 
-      const compressedDataUrl = await fileToCompressedDataURL(file);
+      const compressedDataUrl = await fileToCompressedDataURL(file, 'excuse');
 
       const dupCheck = checkDuplicatePhotoInClass(selectedLop, today, cleanId, compressedDataUrl);
       if (dupCheck.isDuplicate) {
@@ -921,7 +979,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       rec.lastUpdatedAction = 'Học sinh đã tự tải ảnh bổ sung đơn xin nghỉ (Hoàn tất nợ đơn)';
 
       setDayData(selectedLop, today, freshDay);
-      await syncSaveDayData(selectedLop, today, freshDay);
+      await syncSaveSingleStudentRecord(selectedLop, today, cleanId, rec);
       syncAppendClassLog(selectedLop, {
         actorRole: 'student',
         actorName: rec.name,
@@ -1407,7 +1465,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                   return;
                 }
                 try {
-                  const compressed = await fileToCompressedDataURL(file);
+                  const compressed = await fileToCompressedDataURL(file, 'excuse');
                   setExcusePhotoPreview(compressed);
                   const capTime = await getSafePhotoCaptureTime(file);
                   const subTime = format24hDateTime(Date.now());

@@ -21,7 +21,15 @@ import {
   getLopList,
   getSchoolId,
 } from './utils/storage';
-import { syncFromFirestore, subscribeAllSchoolData } from './utils/firestoreSync';
+import {
+  syncFromFirestore,
+  subscribeAllSchoolData,
+  syncStudentBootstrap,
+  syncSchoolSecuritySettings,
+  syncClassIndexList,
+  syncFetchClassPin,
+  syncTeacherClassContext,
+} from './utils/firestoreSync';
 
 function getUrlRoleParam(): UserRole | null {
   if (typeof window === 'undefined') return null;
@@ -135,9 +143,10 @@ export default function App() {
   useEffect(() => {
     initializeSampleDataIfEmpty();
     const urlLop = getUrlLopParam();
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
 
-    // 1. Initial sync from Firestore for this isolated school
-    syncFromFirestore().then(() => {
+    const applyInitialClassSelection = () => {
       const classes = getLopList();
       if (urlLop && classes.includes(urlLop)) {
         setSelectedLop(urlLop);
@@ -146,24 +155,67 @@ export default function App() {
       } else {
         setSelectedLop('');
       }
-    });
+    };
 
-    // 2. Setup real-time listener across all devices for this isolated school
-    const unsubscribe = subscribeAllSchoolData(() => {
-      const classes = getLopList();
-      if (urlLop && classes.includes(urlLop)) {
-        setSelectedLop((prev) => prev || urlLop);
-      } else if (classes.length > 0) {
-        setSelectedLop((prev) => (prev && classes.includes(prev) ? prev : classes[0]));
+    if (role === 'student') {
+      // Lightweight student sync (~5 reads total, zero whole-school listeners)
+      syncStudentBootstrap(urlLop || selectedLop).then(() => {
+        if (!cancelled) applyInitialClassSelection();
+      });
+    } else if (role === 'teacher') {
+      if (teacherAuth.isAuthenticated) {
+        const targetClass = teacherAuth.activeClass || urlLop || selectedLop;
+        syncTeacherClassContext(targetClass).then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
       } else {
-        setSelectedLop('');
+        Promise.all([
+          syncSchoolSecuritySettings(),
+          syncClassIndexList().then((classes) => {
+            const first = urlLop && classes.includes(urlLop) ? urlLop : classes[0] || '';
+            if (first) return syncFetchClassPin(first);
+          }),
+        ]).then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
       }
-    });
+    } else if (role === 'admin' || role === 'union') {
+      const isUnlocked = role === 'admin' ? adminAuth.isAuthenticated : unionAuth.isAuthenticated;
+      if (isUnlocked) {
+        syncFromFirestore().then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
+        unsubscribe = subscribeAllSchoolData(() => {
+          if (!cancelled) {
+            const classes = getLopList();
+            if (urlLop && classes.includes(urlLop)) {
+              setSelectedLop((prev) => prev || urlLop);
+            } else if (classes.length > 0) {
+              setSelectedLop((prev) => (prev && classes.includes(prev) ? prev : classes[0]));
+            } else {
+              setSelectedLop('');
+            }
+          }
+        });
+      } else {
+        syncSchoolSecuritySettings().then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
+      }
+    }
 
     return () => {
-      unsubscribe();
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
     };
-  }, [currentSchoolId]);
+  }, [
+    currentSchoolId,
+    role,
+    teacherAuth.isAuthenticated,
+    teacherAuth.activeClass,
+    adminAuth.isAuthenticated,
+    unionAuth.isAuthenticated,
+  ]);
 
   // Handle successful teacher login
   const handleTeacherAuthSuccess = (lop: string, isMaster: boolean) => {

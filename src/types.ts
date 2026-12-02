@@ -71,6 +71,7 @@ export interface DayData {
   status: 'open' | 'closed';
   closedAt?: number;
   records: Record<string, AttendanceRecord>; // key is studentId
+  deletedAt?: Record<string, number>; // tracks per-student deletions by teacher/admin
 }
 
 export type UserRole = 'teacher' | 'student' | 'admin' | 'union';

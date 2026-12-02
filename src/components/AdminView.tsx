@@ -78,6 +78,8 @@ import {
   syncSaveSchoolLogo,
   syncSaveDayData,
   syncAppendClassLog,
+  previewOldPhotosCleanup,
+  syncCleanupOldPhotosOnly,
 } from '../utils/firestoreSync';
 import { ReportsModal } from './ReportsModal';
 import { AdminFlaggedModal } from './AdminFlaggedModal';
@@ -133,6 +135,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [confirmMasterPin, setConfirmMasterPin] = useState<string>('');
   const [settingsFeedback, setSettingsFeedback] = useState<{
     type: 'success' | 'error';
+    msg: string;
+  } | null>(null);
+
+  // Old Proof Photo Cleanup state (BGH only)
+  const [showPhotoCleanupModal, setShowPhotoCleanupModal] = useState<boolean>(false);
+  const [cleanupRetentionDays, setCleanupRetentionDays] = useState<number>(30);
+  const [isCleaningPhotos, setIsCleaningPhotos] = useState<boolean>(false);
+  const [cleanupConfirmArmed, setCleanupConfirmArmed] = useState<boolean>(false);
+  const [cleanupResult, setCleanupResult] = useState<{
+    ok: boolean;
     msg: string;
   } | null>(null);
 
@@ -646,7 +658,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       delete freshDay.records[studentId].checkinSource;
       delete freshDay.records[studentId].checkinTime;
     } else if (newStatus === 'excused_approved') {
-      freshDay.records[studentId].excuseDebtType = freshDay.records[studentId].excusePhoto ? 'has_paper' : 'owing_paper';
+      freshDay.records[studentId].excuseDebtType =
+        freshDay.records[studentId].excusePhoto ||
+        freshDay.records[studentId].excuseDebtType === 'has_paper'
+          ? 'has_paper'
+          : 'owing_paper';
     }
 
     setDayData(lop, selectedDate, freshDay);
@@ -854,6 +870,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const formatApproxSize = (bytes: number): string => {
+    if (bytes <= 0) return '0 KB';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleExecutePhotoCleanup = async () => {
+    if (isUnion || isCleaningPhotos) return;
+    setIsCleaningPhotos(true);
+    setCleanupResult(null);
+    try {
+      const summary = await syncCleanupOldPhotosOnly(cleanupRetentionDays);
+      setCleanupConfirmArmed(false);
+      refreshData();
+      setTick((t) => t + 1);
+      setCleanupResult({
+        ok: true,
+        msg:
+          summary.removedPhotosCount > 0
+            ? `Đã xóa thành công ${summary.removedPhotosCount} ảnh minh chứng cũ hơn ${cleanupRetentionDays} ngày (trước ${fmtDateVN(summary.cutoffDate)}), giải phóng khoảng ${formatApproxSize(summary.freedBytesApprox)}. Toàn bộ kết quả điểm danh, lý do và lịch sử vẫn giữ nguyên 100%!`
+            : `Không có ảnh minh chứng nào cũ hơn ${cleanupRetentionDays} ngày (trước ${fmtDateVN(summary.cutoffDate)}) cần dọn. Dữ liệu vẫn đang gọn sạch!`,
+      });
+    } catch (err: any) {
+      setCleanupResult({
+        ok: false,
+        msg: `Không thể dọn ảnh cũ lúc này: ${err?.message || 'Lỗi kết nối Firestore'}. Vui lòng thử lại.`,
+      });
+    } finally {
+      setIsCleaningPhotos(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Top Admin Control Bar */}
@@ -974,6 +1022,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <span className="px-1.5 py-0.2 bg-emerald-400/20 text-emerald-300 rounded text-[10px] font-mono">
                 Trễ: {getMaxLateDays()}d
               </span>
+            </button>
+          )}
+
+          {!isUnion && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowPhotoCleanupModal(true);
+                setCleanupConfirmArmed(false);
+                setCleanupResult(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#2A4D42] hover:bg-[#345c50] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer border border-emerald-500/30"
+              title="Chỉ xóa ảnh minh chứng cũ (>30/60/90 ngày) nhưng vẫn giữ nguyên toàn bộ kết quả điểm danh & lịch sử"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-amber-300" />
+              <span>Dọn ảnh cũ</span>
             </button>
           )}
 
@@ -1329,6 +1393,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 </form>
               </div>
+            </div>
+            {/* Setting 3: Old Proof Photo Cleanup */}
+            <div className="md:col-span-2 bg-white border border-[#D7DCCB] rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <span className="text-xs font-extrabold text-[#1B241F] flex items-center gap-1.5 uppercase tracking-wide">
+                  <Trash2 className="w-4 h-4 text-[#C98A3B]" />
+                  Chỉ xóa ảnh minh chứng cũ (&gt;30/60 ngày) • Giữ nguyên kết quả &amp; lịch sử
+                </span>
+                <p className="text-[11px] text-[#5B6A61] leading-relaxed">
+                  Giải phóng dung lượng lưu trữ Firebase và bộ nhớ trình duyệt bằng cách chỉ xóa file ảnh chụp cũ (đơn xin phép, ảnh điểm danh hộ). Toàn bộ trạng thái Có mặt / Vắng / Muộn, lý do, giờ chụp EXIF và lịch sử lớp được giữ nguyên 100%.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPhotoCleanupModal(true);
+                  setCleanupConfirmArmed(false);
+                  setCleanupResult(null);
+                }}
+                className="px-4 py-2.5 bg-[#C98A3B] hover:bg-[#b07730] text-[#1B241F] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs shrink-0 flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Mở công cụ dọn ảnh cũ</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2514,6 +2602,152 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         </div>
       )}
+      {/* Modal BGH: Chỉ xóa ảnh minh chứng cũ (>30/60/90 ngày) */}
+      {!isUnion && showPhotoCleanupModal && (() => {
+        const preview = previewOldPhotosCleanup(cleanupRetentionDays);
+        return (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#D7DCCB]">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#FEF7EC] border border-[#C98A3B]/40 text-[#8C5E14] flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-extrabold text-[#1B241F]">
+                      Chỉ xóa ảnh minh chứng cũ
+                    </h3>
+                    <p className="text-[11px] text-[#5B6A61]">
+                      Giải phóng dung lượng trường • Dành riêng cho Ban Giám Hiệu
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isCleaningPhotos}
+                  onClick={() => setShowPhotoCleanupModal(false)}
+                  className="p-1.5 text-[#5B6A61] hover:text-[#1B241F] rounded-lg hover:bg-[#EEF1EC] cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="bg-[#E1EEE8] border border-[#3E7C6B]/30 rounded-xl p-3 text-xs text-[#245346] space-y-1 leading-relaxed">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#3E7C6B]" />
+                  Cam kết bảo toàn dữ liệu sổ điểm danh:
+                </div>
+                <p>
+                  Hệ thống <b>chỉ gỡ bỏ hình ảnh</b> cũ hơn số ngày bạn chọn. Toàn bộ kết quả điểm danh (Có mặt / Đi muộn / Vắng có phép / Vắng không phép), lý do xin nghỉ, giờ chụp EXIF và lịch sử thao tác vẫn được giữ nguyên 100%.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-extrabold text-[#1B241F]">
+                  Chọn mốc thời gian ảnh cũ cần xóa:
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[30, 60, 90].map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      disabled={isCleaningPhotos}
+                      onClick={() => {
+                        setCleanupRetentionDays(days);
+                        setCleanupConfirmArmed(false);
+                        setCleanupResult(null);
+                      }}
+                      className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                        cleanupRetentionDays === days
+                          ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-xs'
+                          : 'bg-white text-[#1B241F] border-[#D7DCCB] hover:bg-[#EEF1EC]'
+                      }`}
+                    >
+                      &gt; {days} ngày
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#D7DCCB] rounded-xl p-3.5 text-xs space-y-1.5">
+                <div className="flex items-center justify-between text-[#5B6A61]">
+                  <span>Xóa ảnh của các ngày trước:</span>
+                  <b className="text-[#1B241F] font-mono">{fmtDateVN(preview.cutoffDate)}</b>
+                </div>
+                <div className="flex items-center justify-between text-[#5B6A61]">
+                  <span>Số ảnh cũ phát hiện trên máy &amp; bộ nhớ:</span>
+                  <b className="text-[#8C5E14]">{preview.photoCount} ảnh</b>
+                </div>
+                <div className="flex items-center justify-between text-[#5B6A61]">
+                  <span>Dung lượng ước tính giải phóng:</span>
+                  <b className="text-[#245346]">{formatApproxSize(preview.approxBytes)}</b>
+                </div>
+              </div>
+
+              {cleanupResult && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-start gap-2 ${
+                    cleanupResult.ok
+                      ? 'bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/40'
+                      : 'bg-[#F5DED5] text-[#7A3115] border border-red-300'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{cleanupResult.msg}</span>
+                </div>
+              )}
+
+              {cleanupConfirmArmed ? (
+                <div className="bg-[#FEF7EC] border border-[#C98A3B] rounded-xl p-3.5 space-y-3">
+                  <p className="text-xs font-bold text-[#7A521E]">
+                    Xác nhận xóa vĩnh viễn toàn bộ ảnh minh chứng trước ngày <b>{fmtDateVN(preview.cutoffDate)}</b>? (Không thể khôi phục lại ảnh đã xóa, nhưng kết quả điểm danh &amp; lịch sử vẫn giữ nguyên).
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isCleaningPhotos}
+                      onClick={() => setCleanupConfirmArmed(false)}
+                      className="flex-1 py-2 bg-white border border-[#D7DCCB] hover:bg-[#EEF1EC] text-[#1B241F] font-bold rounded-xl text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Quay lại
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isCleaningPhotos}
+                      onClick={handleExecutePhotoCleanup}
+                      className="flex-1 py-2 bg-[#8C341F] hover:bg-[#722917] text-white font-extrabold rounded-xl text-xs cursor-pointer shadow-xs disabled:opacity-50"
+                    >
+                      {isCleaningPhotos ? 'Đang dọn ảnh...' : `Xác nhận xóa ảnh (> ${cleanupRetentionDays} ngày)`}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={isCleaningPhotos}
+                    onClick={() => setShowPhotoCleanupModal(false)}
+                    className="flex-1 py-2.5 bg-[#EEF1EC] hover:bg-[#DCE1D8] text-[#1B241F] font-bold rounded-xl text-xs cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCleaningPhotos}
+                    onClick={() => {
+                      setCleanupResult(null);
+                      setCleanupConfirmArmed(true);
+                    }}
+                    className="flex-2 py-2.5 px-4 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] font-extrabold rounded-xl text-xs cursor-pointer shadow-xs"
+                  >
+                    Chỉ xóa ảnh cũ (&gt; {cleanupRetentionDays} ngày)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

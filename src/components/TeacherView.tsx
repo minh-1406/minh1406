@@ -902,7 +902,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     if (!file) return;
     try {
       const captureTime = await getSafePhotoCaptureTime(file);
-      const compressedDataUrl = await fileToCompressedDataURL(file);
+      const compressedDataUrl = await fileToCompressedDataURL(file, 'excuse');
       const studentId = manualExcuseModal?.studentId || '';
       if (selectedLop && selectedDate && studentId) {
         const dupCheck = checkDuplicatePhotoInClass(selectedLop, selectedDate, studentId, compressedDataUrl);
@@ -1044,7 +1044,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       showFeedback('Đang xử lý và đọc EXIF ảnh đơn bổ sung...');
       const captureTime = await getSafePhotoCaptureTime(file);
 
-      const compressedDataUrl = await fileToCompressedDataURL(file);
+      const compressedDataUrl = await fileToCompressedDataURL(file, 'excuse');
       const dupCheck = checkDuplicatePhotoInClass(selectedLop, selectedDate, supplementStudentId, compressedDataUrl);
       if (dupCheck.isDuplicate) {
         showFeedback(`Cảnh báo gian lận ảnh: Ảnh này đã được sử dụng cho học sinh ${dupCheck.usedByStudentName} (${dupCheck.usedByStudentId})! Mỗi ảnh chụp chỉ được dùng cho 1 học sinh duy nhất.`, 'error');
