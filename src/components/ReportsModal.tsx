@@ -22,6 +22,7 @@ import {
   getWeekRange,
   getLopList,
   fmtDateVN,
+  format24hDateTime,
   getSchoolName,
 } from '../utils/storage';
 import {
@@ -120,10 +121,17 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
+  const formatExportTimestamp = () => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}, ${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+  };
+
   // PDF Export
   const handleExportPDF = () => {
     const schoolName = getSchoolName();
     const periodLabel = getReportModeLabel(reportMode, targetValue);
+    const exportedAtText = formatExportTimestamp();
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
       alert('Vui lòng cho phép trình duyệt mở popup để in hoặc xuất file PDF.');
@@ -137,7 +145,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         <div class="header">
           <p class="school-name">TRƯỜNG ${schoolName !== 'DEFAULT' ? schoolName : 'HỌC'}</p>
           <h1>BÁO CÁO TỔNG HỢP ĐIỂM DANH TOÀN TRƯỜNG</h1>
-          <p class="meta">Kỳ báo cáo: <strong>${periodLabel}</strong></p>
+          <p class="meta">Kỳ báo cáo: <strong>${periodLabel}</strong> • Xuất báo cáo lúc: <strong>${exportedAtText}</strong></p>
         </div>
 
         <div class="stats-overview">
@@ -232,11 +240,21 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 statusClass = 'status-absent';
               }
 
+              const submittedText = r.excuseSubmittedAt
+                ? format24hDateTime(r.excuseSubmittedAt)
+                : r.checkinTime
+                ? format24hDateTime(r.checkinTime)
+                : '';
+              const decidedText = r.excuseDecidedAt ? format24hDateTime(r.excuseDecidedAt) : '';
+
               return `
               <div class="absence-card">
                 <p><strong>Lớp:</strong> <span style="color: #1F3B32; font-weight: bold;">${r.lop || ''}</span> • <strong>Ngày:</strong> ${fmtDateVN(r.date)}</p>
                 <p><strong>Học sinh:</strong> ${r.name} <span style="color: #6B7280; font-size: 11px;">(${r.studentId})</span></p>
                 <p><strong>Trạng thái:</strong> <span class="status-badge ${statusClass}">${statusText}</span></p>
+                ${submittedText ? `<p><strong>Giờ gửi/ghi nhận:</strong> ${submittedText}</p>` : ''}
+                ${decidedText ? `<p><strong>Giờ duyệt/xử lý:</strong> ${decidedText}</p>` : ''}
+                ${r.excusePhotoCaptureTime ? `<p><strong>Giờ chụp EXIF:</strong> ${r.excusePhotoCaptureTime}</p>` : ''}
                 ${r.excuseReason ? `<p><strong>Lý do:</strong> ${r.excuseReason}</p>` : ''}
                 ${r.excuseDebtType ? `<p><strong>Loại nợ đơn:</strong> ${r.excuseDebtType === 'owing_paper' ? 'Đang nợ' : 'Đã nộp'}</p>` : ''}
                 ${r.note ? `<p><strong>Ghi chú:</strong> ${r.note}</p>` : ''}
@@ -258,7 +276,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         <div class="header">
           <p class="school-name">TRƯỜNG ${schoolName !== 'DEFAULT' ? schoolName : 'HỌC'}</p>
           <h1>BÁO CÁO ĐIỂM DANH LỚP ${currentLop}</h1>
-          <p class="meta">Kỳ báo cáo: <strong>${periodLabel}</strong> • Sĩ số: <strong>${classReport.students.length}</strong> học sinh</p>
+          <p class="meta">Kỳ báo cáo: <strong>${periodLabel}</strong> • Sĩ số: <strong>${classReport.students.length}</strong> học sinh • Xuất lúc: <strong>${exportedAtText}</strong></p>
         </div>
 
         <h3>1. Bảng thống kê chuyên cần học sinh</h3>
@@ -317,11 +335,21 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 statusClass = 'status-absent';
               }
 
+              const submittedText = r.excuseSubmittedAt
+                ? format24hDateTime(r.excuseSubmittedAt)
+                : r.checkinTime
+                ? format24hDateTime(r.checkinTime)
+                : '';
+              const decidedText = r.excuseDecidedAt ? format24hDateTime(r.excuseDecidedAt) : '';
+
               return `
               <div class="absence-card">
                 <p><strong>Ngày:</strong> ${fmtDateVN(r.date)}</p>
                 <p><strong>Học sinh:</strong> ${r.name} <span style="color: #6B7280; font-size: 11px;">(${r.studentId})</span></p>
                 <p><strong>Trạng thái:</strong> <span class="status-badge ${statusClass}">${statusText}</span></p>
+                ${submittedText ? `<p><strong>Giờ gửi/ghi nhận:</strong> ${submittedText}</p>` : ''}
+                ${decidedText ? `<p><strong>Giờ duyệt/xử lý:</strong> ${decidedText}</p>` : ''}
+                ${r.excusePhotoCaptureTime ? `<p><strong>Giờ chụp EXIF:</strong> ${r.excusePhotoCaptureTime}</p>` : ''}
                 ${r.excuseReason ? `<p><strong>Lý do:</strong> ${r.excuseReason}</p>` : ''}
                 ${r.excuseDebtType ? `<p><strong>Loại nợ đơn:</strong> ${r.excuseDebtType === 'owing_paper' ? 'Đang nợ' : 'Đã nộp'}</p>` : ''}
                 ${r.note ? `<p><strong>Ghi chú:</strong> ${r.note}</p>` : ''}
@@ -395,6 +423,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
             <p style="color: #6B7280; font-style: italic;">(Ký và ghi rõ họ tên)</p>
           </div>
           <div class="sign-col">
+            <p style="font-size: 11px; color: #5B6A61; margin-bottom: 4px;">Xuất lúc: ${exportedAtText}</p>
             <div class="sign-title">Ban Giám Hiệu / Quản Trị</div>
             <p style="color: #6B7280; font-style: italic;">(Ký, đóng dấu)</p>
           </div>
@@ -419,6 +448,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
   // CSV Export
   const handleExportCSV = () => {
     const periodLabel = getReportModeLabel(reportMode, targetValue);
+    const exportedAtText = formatExportTimestamp();
 
     if (currentLop === 'ALL' && schoolReport) {
       const classHeaders = [
@@ -454,21 +484,37 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         `${schoolReport.schoolRate}%`,
       ]);
 
-      const absenceHeaders = ['Lớp', 'Ngày', 'Mã HS', 'Tên HS', 'Trạng thái', 'Lý do vắng', 'Loại nợ đơn', 'Ghi chú'];
+      const absenceHeaders = [
+        'Lớp',
+        'Ngày',
+        'Mã HS',
+        'Tên HS',
+        'Trạng thái',
+        'Giờ gửi đơn / ghi nhận',
+        'Giờ duyệt / xử lý',
+        'Giờ chụp ảnh EXIF',
+        'Lý do vắng',
+        'Loại nợ đơn',
+        'Ghi chú',
+      ];
       const absenceRows = detailedRecords.map((r) => [
         `"Lớp ${r.lop || ''}"`,
         r.date,
         r.studentId,
         `"${r.name}"`,
         `"${r.status}"`,
-        `"${r.excuseReason || ''}"`,
+        `"${r.excuseSubmittedAt ? format24hDateTime(r.excuseSubmittedAt) : r.checkinTime ? format24hDateTime(r.checkinTime) : ''}"`,
+        `"${r.excuseDecidedAt ? format24hDateTime(r.excuseDecidedAt) : ''}"`,
+        `"${r.excusePhotoCaptureTime || ''}"`,
+        `"${(r.excuseReason || '').replace(/"/g, '""')}"`,
         `"${r.excuseDebtType || ''}"`,
-        `"${r.note || ''}"`,
+        `"${(r.note || '').replace(/"/g, '""')}"`,
       ]);
 
       const csvContent =
         '\uFEFF' +
-        `"BÁO CÁO TỔNG HỢP ĐIỂM DANH TOÀN TRƯỜNG - ${periodLabel}"\n\n` +
+        `"BÁO CÁO TỔNG HỢP ĐIỂM DANH TOÀN TRƯỜNG - ${periodLabel}"\n` +
+        `"Thời gian xuất báo cáo: ${exportedAtText}"\n\n` +
         '1. TỔNG HỢP CÁC LỚP\n' +
         [classHeaders.join(','), ...classRows.map((r) => r.join(','))].join('\n') +
         '\n\n2. CHI TIẾT HỌC SINH VẮNG MẶT TOÀN TRƯỜNG\n' +
@@ -501,20 +547,35 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         `${s.rate}%`,
       ]);
 
-      const absenceHeaders = ['Ngày', 'Mã HS', 'Tên HS', 'Trạng thái', 'Lý do', 'Loại nợ đơn', 'Ghi chú'];
+      const absenceHeaders = [
+        'Ngày',
+        'Mã HS',
+        'Tên HS',
+        'Trạng thái',
+        'Giờ gửi đơn / ghi nhận',
+        'Giờ duyệt / xử lý',
+        'Giờ chụp ảnh EXIF',
+        'Lý do',
+        'Loại nợ đơn',
+        'Ghi chú',
+      ];
       const absenceRows = detailedRecords.map((r) => [
         r.date,
         r.studentId,
         `"${r.name}"`,
         `"${r.status}"`,
-        `"${r.excuseReason || ''}"`,
+        `"${r.excuseSubmittedAt ? format24hDateTime(r.excuseSubmittedAt) : r.checkinTime ? format24hDateTime(r.checkinTime) : ''}"`,
+        `"${r.excuseDecidedAt ? format24hDateTime(r.excuseDecidedAt) : ''}"`,
+        `"${r.excusePhotoCaptureTime || ''}"`,
+        `"${(r.excuseReason || '').replace(/"/g, '""')}"`,
         `"${r.excuseDebtType || ''}"`,
-        `"${r.note || ''}"`,
+        `"${(r.note || '').replace(/"/g, '""')}"`,
       ]);
 
       const csvContent =
         '\uFEFF' +
-        `"BÁO CÁO ĐIỂM DANH LỚP ${currentLop} - ${periodLabel}"\n\n` +
+        `"BÁO CÁO ĐIỂM DANH LỚP ${currentLop} - ${periodLabel}"\n` +
+        `"Thời gian xuất báo cáo: ${exportedAtText}"\n\n` +
         [headers.join(','), ...rows.map((r) => r.join(','))].join('\n') +
         '\n\nCHI TIẾT VẮNG MẶT\n' +
         [absenceHeaders.join(','), ...absenceRows.map((r) => r.join(','))].join('\n');
@@ -872,8 +933,19 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                             </span>
                           </div>
 
-                          <div className="text-[11px] text-[#5B6A61]">
-                            <b>Ngày:</b> {fmtDateVN(r.date)}
+                          <div className="text-[11px] text-[#5B6A61] space-y-0.5">
+                            <div><b>Ngày:</b> {fmtDateVN(r.date)}</div>
+                            {(r.excuseSubmittedAt || r.checkinTime) && (
+                              <div>
+                                <b>Giờ gửi/ghi nhận:</b>{' '}
+                                {format24hDateTime(r.excuseSubmittedAt || r.checkinTime)}
+                              </div>
+                            )}
+                            {r.excuseDecidedAt && (
+                              <div>
+                                <b>Giờ duyệt/xử lý:</b> {format24hDateTime(r.excuseDecidedAt)}
+                              </div>
+                            )}
                           </div>
 
                           {r.excuseReason && (
@@ -1036,8 +1108,19 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                             </span>
                           </div>
 
-                          <div className="text-[11px] text-[#5B6A61]">
-                            <b>Ngày:</b> {fmtDateVN(r.date)}
+                          <div className="text-[11px] text-[#5B6A61] space-y-0.5">
+                            <div><b>Ngày:</b> {fmtDateVN(r.date)}</div>
+                            {(r.excuseSubmittedAt || r.checkinTime) && (
+                              <div>
+                                <b>Giờ gửi/ghi nhận:</b>{' '}
+                                {format24hDateTime(r.excuseSubmittedAt || r.checkinTime)}
+                              </div>
+                            )}
+                            {r.excuseDecidedAt && (
+                              <div>
+                                <b>Giờ duyệt/xử lý:</b> {format24hDateTime(r.excuseDecidedAt)}
+                              </div>
+                            )}
                           </div>
 
                           {r.excuseReason && (

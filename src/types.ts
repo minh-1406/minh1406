@@ -125,7 +125,11 @@ export interface DetailedAbsenceRecord {
   status: AttendanceStatus;
   excuseReason?: string;
   excusePhoto?: string | null;
+  excusePhotoCaptureTime?: string | null;
   excuseDebtType?: 'has_paper' | 'owing_paper';
+  checkinTime?: number;
+  excuseSubmittedAt?: number;
+  excuseDecidedAt?: number;
   note?: string;
 }
 

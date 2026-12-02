@@ -495,15 +495,22 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       return;
     }
 
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const exportedAtText = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}, ${pad2(now.getDate())}/${pad2(now.getMonth() + 1)}/${now.getFullYear()}`;
+
     let csvContent = '\uFEFF'; // UTF-8 BOM
     csvContent += `BÁO CÁO ĐIỂM DANH LỚP ${selectedLop} - NGÀY ${fmtDateVN(selectedDate)}\n`;
-    csvContent += 'STT,Mã HS,Họ và tên,Trạng thái,Thời gian,Khoảng cách GPS,Lý do xin nghỉ\n';
+    csvContent += `Thời gian xuất báo cáo: ${exportedAtText}\n`;
+    csvContent += 'STT,Mã HS,Họ và tên,Trạng thái,Thời gian điểm danh,Khoảng cách GPS,Giờ gửi đơn,Giờ duyệt đơn,Lý do xin nghỉ\n';
 
     roster.forEach((student, idx) => {
       const rec = dayData.records[student.id];
       const status = rec?.status || 'none';
       let statusText = 'Chưa điểm danh';
       if (status === 'present') statusText = 'Có mặt';
+      else if (status === 'late') statusText = 'Đi muộn';
+      else if (status === 'proxy_pending') statusText = 'BCS điểm danh hộ (Chờ duyệt)';
       else if (status === 'absent') statusText = 'Vắng mặt';
       else if (status === 'excused_pending') statusText = 'Đơn chờ duyệt';
       else if (status === 'excused_approved') statusText = 'Đã duyệt nghỉ';
@@ -511,9 +518,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
       const timeText = rec?.checkinTime ? fmtTime(rec.checkinTime) : '';
       const distText = rec?.distance !== undefined ? `${Math.round(rec.distance)}m` : '';
+      const submittedText = rec?.excuseSubmittedAt ? format24hDateTime(rec.excuseSubmittedAt) : '';
+      const decidedText = rec?.excuseDecidedAt ? format24hDateTime(rec.excuseDecidedAt) : '';
       const excuseText = rec?.excuseReason ? `"${rec.excuseReason.replace(/"/g, '""')}"` : '';
 
-      csvContent += `${idx + 1},"${student.id}","${student.name}","${statusText}","${timeText}","${distText}",${excuseText}\n`;
+      csvContent += `${idx + 1},"${student.id}","${student.name}","${statusText}","${timeText}","${distText}","${submittedText}","${decidedText}",${excuseText}\n`;
     });
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -547,6 +556,10 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       return;
     }
 
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const exportedAtText = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}, ${pad2(now.getDate())}/${pad2(now.getMonth() + 1)}/${now.getFullYear()}`;
+
     const htmlContent = `
       <!DOCTYPE html>
       <html lang="vi">
@@ -576,7 +589,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       </head>
       <body>
         <h1>BÁO CÁO ĐIỂM DANH HỌC SINH</h1>
-        <div class="subtitle">Lớp: <b>${selectedLop}</b> | Ngày: <b>${fmtDateVN(selectedDate)}</b></div>
+        <div class="subtitle">Lớp: <b>${selectedLop}</b> | Ngày: <b>${fmtDateVN(selectedDate)}</b> | Xuất báo cáo lúc: <b>${exportedAtText}</b></div>
 
         <div class="summary">
           <div>Tổng số: <b>${roster.length}</b></div>
@@ -618,7 +631,17 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                 }
 
                 const timeText = rec?.checkinTime ? fmtTime(rec.checkinTime) : '—';
-                const excuseText = rec?.excuseReason ? `${rec.excuseReason}` : '—';
+                const excuseTimeNotes = [
+                  rec?.excuseSubmittedAt ? `Gửi đơn: ${format24hDateTime(rec.excuseSubmittedAt)}` : '',
+                  rec?.excuseDecidedAt ? `Duyệt: ${format24hDateTime(rec.excuseDecidedAt)}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' • ');
+                const excuseText = rec?.excuseReason
+                  ? `${rec.excuseReason}${excuseTimeNotes ? `<div style="font-size: 10px; color: #666;">${excuseTimeNotes}</div>` : ''}`
+                  : excuseTimeNotes
+                  ? `<div style="font-size: 10px; color: #666;">${excuseTimeNotes}</div>`
+                  : '—';
                 const sourceText = rec?.lastUpdatedAction || (rec?.checkinSource === 'monitor_proxy' ? 'BCS điểm danh hộ' : '—');
 
                 return `
@@ -646,6 +669,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
             <p>(Ký và ghi rõ họ tên)</p>
           </div>
           <div>
+            <p style="font-size: 11px; color: #5B6A61;">Xuất lúc: ${exportedAtText}</p>
             <p><i>Ngày ..... tháng ..... năm 20...</i></p>
             <p><b>Xác nhận của nhà trường</b></p>
             <br><br><br>

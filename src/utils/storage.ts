@@ -880,7 +880,11 @@ export function getDetailedAbsenceRecords(
                   status: record.status,
                   excuseReason: record.excuseReason,
                   excusePhoto: record.excusePhoto,
+                  excusePhotoCaptureTime: record.excusePhotoCaptureTime,
                   excuseDebtType: record.excuseDebtType,
+                  checkinTime: record.checkinTime,
+                  excuseSubmittedAt: record.excuseSubmittedAt,
+                  excuseDecidedAt: record.excuseDecidedAt,
                   note: record.note,
                 });
               }
