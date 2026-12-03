@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ShieldAlert,
   KeyRound,
   ArrowLeft,
   AlertCircle,
@@ -8,9 +7,11 @@ import {
   EyeOff,
   ShieldCheck,
   Building2,
-  Lock,
+  Loader2,
 } from 'lucide-react';
-import { getMasterPin } from '../utils/storage';
+import { getMasterPin, getSchoolId } from '../utils/storage';
+import { syncSchoolSecuritySettings } from '../utils/firestoreSync';
+import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface AdminLockScreenProps {
   onSuccess: () => void;
@@ -24,8 +25,9 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
   const [pin, setPin] = useState<string>('');
   const [showPin, setShowPin] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
@@ -35,18 +37,28 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
       return;
     }
 
-    const currentMasterPin = getMasterPin();
-    if (cleanPin === currentMasterPin) {
-      onSuccess();
-    } else {
-      setErrorMsg('Mã PIN Quản trị hệ thống không chính xác! Vui lòng thử lại.');
+    setIsVerifying(true);
+    try {
+      await syncSchoolSecuritySettings();
+      const currentMasterPin = getMasterPin();
+      if (cleanPin === currentMasterPin) {
+        onSuccess();
+      } else {
+        setErrorMsg(
+          getSchoolId() === 'default'
+            ? 'Mã PIN không chính xác (hiện đang ở không gian Mặc định). Nếu trường bạn có Link riêng, hãy dán vào khung phía trên trước khi đăng nhập.'
+            : 'Mã PIN Quản trị hệ thống không chính xác! Vui lòng thử lại.'
+        );
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
   return (
     <div className="max-w-md mx-auto my-6 bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl p-6 sm:p-7 shadow-md">
       {/* Top Header */}
-      <div className="text-center mb-6">
+      <div className="text-center mb-5">
         <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
           <Building2 className="w-7 h-7" />
         </div>
@@ -57,6 +69,9 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
           Khu vực dành cho Ban Giám Hiệu / Quản trị viên để giám sát, theo dõi số liệu điểm danh của tất cả các lớp trong toàn trường.
         </p>
       </div>
+
+      {/* Active School Status & Recovery Connector */}
+      <SchoolQuickConnect onSchoolConnected={() => setErrorMsg('')} />
 
       <div className="p-3 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold mb-5 flex items-start gap-2">
         <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#3E7C6B]" />
@@ -90,6 +105,7 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
               onChange={(e) => setPin(e.target.value)}
               className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
               autoFocus
+              disabled={isVerifying}
             />
             <button
               type="button"
@@ -112,10 +128,15 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
         <button
           id="btnUnlockAdmin"
           type="submit"
-          className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
+          disabled={isVerifying}
+          className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] disabled:opacity-60 py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
         >
-          <KeyRound className="w-4 h-4" />
-          Đăng nhập Quản Trị Hệ Thống
+          {isVerifying ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <KeyRound className="w-4 h-4" />
+          )}
+          <span>{isVerifying ? 'Đang xác thực...' : 'Đăng nhập Quản Trị Hệ Thống'}</span>
         </button>
       </form>
 

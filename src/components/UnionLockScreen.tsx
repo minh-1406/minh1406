@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ShieldAlert,
   KeyRound,
   ArrowLeft,
   AlertCircle,
@@ -8,8 +7,11 @@ import {
   EyeOff,
   ShieldCheck,
   Users,
+  Loader2,
 } from 'lucide-react';
 import { getUnionPin } from '../utils/storage';
+import { syncSchoolSecuritySettings } from '../utils/firestoreSync';
+import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface UnionLockScreenProps {
   onSuccess: () => void;
@@ -23,8 +25,9 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
   const [pin, setPin] = useState<string>('');
   const [showPin, setShowPin] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
@@ -34,18 +37,24 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
       return;
     }
 
-    const currentUnionPin = getUnionPin();
-    if (cleanPin === currentUnionPin) {
-      onSuccess();
-    } else {
-      setErrorMsg('Mã PIN Đoàn trường không chính xác! Vui lòng thử lại.');
+    setIsVerifying(true);
+    try {
+      await syncSchoolSecuritySettings();
+      const currentUnionPin = getUnionPin();
+      if (cleanPin === currentUnionPin) {
+        onSuccess();
+      } else {
+        setErrorMsg('Mã PIN Đoàn trường không chính xác! Vui lòng thử lại.');
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
   return (
     <div className="max-w-md mx-auto my-6 bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl p-6 sm:p-7 shadow-md">
       {/* Top Header */}
-      <div className="text-center mb-6">
+      <div className="text-center mb-5">
         <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
           <Users className="w-7 h-7" />
         </div>
@@ -56,6 +65,9 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
           Khu vực giám sát chuyên cần toàn trường dành cho Đoàn trường (Hỗ trợ theo dõi, thống kê, giám sát đơn phép theo phân cấp).
         </p>
       </div>
+
+      {/* Active School Status & Recovery Connector */}
+      <SchoolQuickConnect onSchoolConnected={() => setErrorMsg('')} />
 
       <div className="p-3 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold mb-5 flex items-start gap-2">
         <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#3E7C6B]" />
@@ -89,6 +101,7 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
               onChange={(e) => setPin(e.target.value)}
               className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
               autoFocus
+              disabled={isVerifying}
             />
             <button
               type="button"
@@ -111,10 +124,15 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
         <button
           id="btnUnlockUnion"
           type="submit"
-          className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
+          disabled={isVerifying}
+          className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] disabled:opacity-60 py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
         >
-          <KeyRound className="w-4 h-4" />
-          Đăng nhập Đoàn Trường
+          {isVerifying ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <KeyRound className="w-4 h-4" />
+          )}
+          <span>{isVerifying ? 'Đang xác thực...' : 'Đăng nhập Đoàn Trường'}</span>
         </button>
       </form>
 

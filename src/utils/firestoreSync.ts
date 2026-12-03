@@ -203,6 +203,69 @@ export async function syncClassIndexList(): Promise<string[]> {
   }
 }
 
+export interface SchoolProbeResult {
+  found: boolean;
+  resolvedSlug: string;
+  displayName: string;
+  classCount: number;
+}
+
+/**
+ * Read-only probe to verify whether a school exists in Firestore (and auto-resolve "truong_" prefix variants)
+ * without creating any empty documents for typos.
+ */
+export async function probeSchoolInFirestore(
+  candidateSlug: string
+): Promise<SchoolProbeResult> {
+  const clean = (candidateSlug || '').trim();
+  if (!clean) {
+    return { found: false, resolvedSlug: '', displayName: '', classCount: 0 };
+  }
+
+  const candidates = Array.from(
+    new Set([
+      clean,
+      clean.startsWith('truong_') ? clean.replace(/^truong_/, '') : `truong_${clean}`,
+    ])
+  ).filter(Boolean);
+
+  for (const slug of candidates) {
+    try {
+      const cols = getSchoolCollections(slug);
+      const [secSnap, idxSnap] = await Promise.all([
+        getDoc(cols.securityRef),
+        getDoc(cols.classIndexRef),
+      ]);
+
+      let classCount = 0;
+      if (idxSnap.exists() && Array.isArray(idxSnap.data()?.classNames)) {
+        classCount = (idxSnap.data().classNames as string[]).filter(Boolean).length;
+      }
+
+      if (classCount === 0) {
+        const classesSnap = await getDocs(cols.classesCol);
+        classCount = classesSnap.size;
+      }
+
+      const secData = secSnap.exists() ? secSnap.data() : null;
+      const displayName = (secData?.schoolDisplayName || '').trim();
+
+      if (classCount > 0 || Boolean(displayName) || secSnap.exists()) {
+        return {
+          found: true,
+          resolvedSlug: slug,
+          displayName: displayName || slug.replace(/_/g, ' ').toUpperCase(),
+          classCount,
+        };
+      }
+    } catch (e) {
+      console.error('Error probing school in Firestore:', slug, e);
+    }
+  }
+
+  return { found: false, resolvedSlug: clean, displayName: '', classCount: 0 };
+}
+
 /**
  * Fetch a single class's PIN (1 read) for TeacherLockScreen
  */

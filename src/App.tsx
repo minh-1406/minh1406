@@ -128,6 +128,19 @@ export default function App() {
   };
 
   useEffect(() => {
+    // If launched from Home Screen without ?school= param, anchor URL to the restored active school
+    try {
+      const url = new URL(window.location.href);
+      const urlSchool = url.searchParams.get('school');
+      const activeId = getSchoolId();
+      if ((!urlSchool || !urlSchool.trim()) && activeId && activeId !== 'default') {
+        url.searchParams.set('school', activeId);
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // Ignore URL replace errors
+    }
+
     const checkSchoolChange = () => {
       const latestId = getSchoolId();
       setCurrentSchoolId((prev) => (prev !== latestId ? latestId : prev));

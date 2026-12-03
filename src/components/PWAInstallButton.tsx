@@ -156,6 +156,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       2. Chọn <b>&quot;Thêm vào màn hình chính&quot;</b> hoặc <b>&quot;Cài đặt ứng dụng&quot;</b> → Bấm <b>Thêm</b>.
                     </p>
                   </div>
+
+                  <p className="text-[11px] text-[#5B6A61] bg-[#EEF1E7] border border-[#D7DCCB] rounded-xl px-3 py-2 leading-relaxed">
+                    <b>Lưu ý:</b> Hãy mở đúng <b>Link riêng của trường</b> trước khi lưu ra màn hình chính để giữ nguyên danh sách lớp, mật khẩu và Logo trường. Nếu trước đây đã lưu biểu tượng cũ bị lỗi, hãy xóa biểu tượng cũ rồi thêm lại.
+                  </p>
                 </div>
               </>
             )}

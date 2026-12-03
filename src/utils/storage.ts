@@ -117,15 +117,128 @@ export function toSchoolSlug(input: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+function readSchoolCookie(): string {
+  if (typeof document === 'undefined') return '';
+  try {
+    const match = document.cookie.match(
+      new RegExp(`(?:^|; )${ACTIVE_SCHOOL_STORAGE_KEY}=([^;]*)`)
+    );
+    return match ? decodeURIComponent(match[1]) : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeSchoolCookie(slug: string): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (!slug || slug === 'default') {
+      document.cookie = `${ACTIVE_SCHOOL_STORAGE_KEY}=; path=/; max-age=0; SameSite=Lax`;
+    } else {
+      document.cookie = `${ACTIVE_SCHOOL_STORAGE_KEY}=${encodeURIComponent(
+        slug
+      )}; path=/; max-age=31536000; SameSite=Lax`;
+    }
+  } catch {
+    // Ignore cookie write restrictions
+  }
+}
+
+function getSavedActiveSchoolSlug(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromLs = localStorage.getItem(ACTIVE_SCHOOL_STORAGE_KEY);
+    if (fromLs && fromLs.trim()) {
+      const slug = toSchoolSlug(fromLs);
+      if (slug && slug !== 'default') return slug;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  const fromCookie = readSchoolCookie();
+  if (fromCookie) {
+    const slug = toSchoolSlug(fromCookie);
+    if (slug && slug !== 'default') return slug;
+  }
+  return '';
+}
+
+function persistActiveSchoolSlug(slug: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!slug || slug === 'default') {
+      localStorage.removeItem(ACTIVE_SCHOOL_STORAGE_KEY);
+    } else if (localStorage.getItem(ACTIVE_SCHOOL_STORAGE_KEY) !== slug) {
+      localStorage.setItem(ACTIVE_SCHOOL_STORAGE_KEY, slug);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+  if (readSchoolCookie() !== (slug === 'default' ? '' : slug)) {
+    writeSchoolCookie(slug);
+  }
+}
+
+export function extractSchoolSlugFromInput(rawInput: string): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+  // If user pasted a full school link or query string containing school=...
+  try {
+    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('school=')) {
+      const normalizedUrl = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://placeholder.local/${trimmed.startsWith('?') ? trimmed : '?' + trimmed}`;
+      const parsed = new URL(normalizedUrl);
+      const schoolParam = parsed.searchParams.get('school');
+      if (schoolParam && schoolParam.trim()) {
+        return toSchoolSlug(schoolParam);
+      }
+    }
+  } catch {
+    // Fall back to direct slug parsing
+  }
+  return toSchoolSlug(trimmed);
+}
+
+export function setActiveSchoolId(rawSlug: string): string {
+  const slug = toSchoolSlug(rawSlug) || 'default';
+  if (typeof window !== 'undefined') {
+    persistActiveSchoolSlug(slug);
+    try {
+      const url = new URL(window.location.href);
+      if (slug === 'default') {
+        url.searchParams.delete('school');
+      } else {
+        url.searchParams.set('school', slug);
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Ignore URL update errors
+    }
+    window.dispatchEvent(
+      new CustomEvent('app_storage_updated', {
+        detail: { key: ACTIVE_SCHOOL_STORAGE_KEY, schoolId: slug },
+      })
+    );
+  }
+  return slug;
+}
+
 export function getSchoolId(): string {
   if (typeof window === 'undefined') return 'default';
   const params = new URLSearchParams(window.location.search);
   const s = params.get('school');
-  if (s && s.trim()) {
+  if (s !== null && s.trim()) {
     const slug = toSchoolSlug(s);
     if (slug) {
+      persistActiveSchoolSlug(slug);
       return slug;
     }
+  }
+  // Fallback for Home Screen / PWA launches where mobile OS strips ?school=...
+  const savedSlug = getSavedActiveSchoolSlug();
+  if (savedSlug) {
+    return savedSlug;
   }
   return 'default';
 }

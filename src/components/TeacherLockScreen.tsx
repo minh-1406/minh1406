@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Lock,
   KeyRound,
@@ -7,17 +7,23 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  ShieldCheck,
-  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import {
   getLopList,
   checkClassPin,
   setClassPin,
   setRoster,
-  getMasterPin,
+  getSchoolId,
 } from '../utils/storage';
-import { syncSaveRoster, syncSaveClassPin, syncFetchClassPin } from '../utils/firestoreSync';
+import {
+  syncSaveRoster,
+  syncSaveClassPin,
+  syncFetchClassPin,
+  syncSchoolSecuritySettings,
+  syncClassIndexList,
+} from '../utils/firestoreSync';
+import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface TeacherLockScreenProps {
   onSuccess: (lop: string, isMaster: boolean) => void;
@@ -30,7 +36,10 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   onCancel,
   targetLop,
 }) => {
+  const [schoolId, setSchoolId] = useState<string>(() => getSchoolId());
   const [lopList, setLopList] = useState<string[]>(() => getLopList());
+  const [isSyncingClasses, setIsSyncingClasses] = useState<boolean>(true);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
   const [mode, setMode] = useState<'login' | 'create'>('login');
 
   // Login form
@@ -47,25 +56,53 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   const [confirmClassPin, setConfirmClassPin] = useState<string>('');
   const [showNewPin, setShowNewPin] = useState<boolean>(false);
 
+  const loadSchoolClassesAndSecurity = useCallback(async () => {
+    setIsSyncingClasses(true);
+    try {
+      const [, classes] = await Promise.all([
+        syncSchoolSecuritySettings(),
+        syncClassIndexList(),
+      ]);
+      const latestList = classes.length > 0 ? classes : getLopList();
+      setLopList(latestList);
+      setSelectedLop((prev) => {
+        if (targetLop && latestList.includes(targetLop)) return targetLop;
+        if (prev && latestList.includes(prev)) return prev;
+        return latestList[0] || '';
+      });
+    } finally {
+      setIsSyncingClasses(false);
+    }
+  }, [targetLop]);
+
+  useEffect(() => {
+    loadSchoolClassesAndSecurity();
+  }, [schoolId, loadSchoolClassesAndSecurity]);
+
   useEffect(() => {
     const handleStorageUpdate = () => {
+      const latestSchool = getSchoolId();
+      setSchoolId((prev) => (prev !== latestSchool ? latestSchool : prev));
       const list = getLopList();
       setLopList(list);
-      if (list.length > 0 && (!selectedLop || !list.includes(selectedLop))) {
-        setSelectedLop(list[0]);
-      }
+      setSelectedLop((prev) => {
+        if (list.length === 0) return '';
+        if (prev && list.includes(prev)) return prev;
+        if (targetLop && list.includes(targetLop)) return targetLop;
+        return list[0];
+      });
     };
     window.addEventListener('app_storage_updated', handleStorageUpdate);
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
     };
-  }, [selectedLop]);
+  }, [targetLop]);
 
   useEffect(() => {
     if (selectedLop) {
       syncFetchClassPin(selectedLop);
     }
-  }, [selectedLop]);
+  }, [selectedLop, schoolId]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,18 +118,27 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       return;
     }
 
-    if (selectedLop) {
-      await syncFetchClassPin(selectedLop);
-    }
+    setIsVerifying(true);
+    try {
+      // Always refresh BOTH school security (Master PIN) and class PIN from Firestore
+      // so fresh PWA launches with empty localStorage verify against authoritative server PINs
+      await Promise.all([
+        syncSchoolSecuritySettings(),
+        selectedLop ? syncFetchClassPin(selectedLop) : Promise.resolve(),
+      ]);
 
-    // Check with class pin or master pin
-    const res = checkClassPin(selectedLop, pin);
-    if (res.valid) {
-      onSuccess(selectedLop, res.isMaster);
-    } else {
-      setErrorMsg(
-        'Mã PIN không chính xác! Vui lòng nhập đúng mã PIN của giáo viên lớp này hoặc mã PIN quản trị.'
-      );
+      const res = checkClassPin(selectedLop, pin);
+      if (res.valid) {
+        onSuccess(selectedLop, res.isMaster);
+      } else {
+        setErrorMsg(
+          schoolId === 'default' && lopList.length === 0
+            ? 'Mã PIN không chính xác vì ứng dụng đang ở không gian Mặc định (chưa gắn mã trường). Hãy dán Link trường ở khung phía trên trước khi đăng nhập!'
+            : 'Mã PIN không chính xác! Vui lòng nhập đúng mã PIN của giáo viên lớp này hoặc mã PIN quản trị.'
+        );
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -132,7 +178,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   return (
     <div className="max-w-md mx-auto my-4 bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl p-6 sm:p-7 shadow-md">
       {/* Top Header */}
-      <div className="text-center mb-6">
+      <div className="text-center mb-5">
         <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
           <Lock className="w-7 h-7" />
         </div>
@@ -143,6 +189,14 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
           Khu vực bảo mật chỉ dành riêng cho giáo viên phụ trách lớp. Học sinh không có quyền truy cập.
         </p>
       </div>
+
+      {/* Active School Status & Recovery Connector for Home Screen PWAs */}
+      <SchoolQuickConnect
+        onSchoolConnected={(resolvedSlug) => {
+          setErrorMsg('');
+          setSchoolId(resolvedSlug);
+        }}
+      />
 
       {/* Tabs */}
       <div className="flex bg-[#EEF1E7] p-1 rounded-xl mb-5 border border-[#D7DCCB]">
@@ -186,7 +240,12 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
 
       {mode === 'login' ? (
         <form onSubmit={handleLogin} className="space-y-4">
-          {lopList.length > 0 ? (
+          {isSyncingClasses && lopList.length === 0 ? (
+            <div className="p-3.5 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#3E7C6B]" />
+              <span>Đang tải danh sách lớp từ máy chủ...</span>
+            </div>
+          ) : lopList.length > 0 ? (
             <div>
               <label
                 htmlFor="authClassSelect"
@@ -208,8 +267,16 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
               </select>
             </div>
           ) : (
-            <div className="p-3.5 bg-[#F5E6D0] text-[#7A521E] rounded-xl text-xs font-medium">
-              Chưa có lớp nào trong hệ thống. Vui lòng chuyển sang tab <b>"Tạo lớp mới &amp; Đặt PIN"</b> để khởi tạo lớp đầu tiên.
+            <div className="p-3.5 bg-[#F5E6D0] text-[#7A521E] rounded-xl text-xs font-medium leading-relaxed">
+              {schoolId === 'default' ? (
+                <>
+                  Chưa thấy danh sách lớp vì ứng dụng chưa gắn mã trường của bạn. Vui lòng dán <b>Link riêng của trường</b> vào khung phía trên, hoặc chuyển sang tab <b>&quot;Tạo lớp mới &amp; Đặt PIN&quot;</b> nếu trường chưa khởi tạo lớp.
+                </>
+              ) : (
+                <>
+                  Chưa có lớp nào trong trường này. Vui lòng chuyển sang tab <b>&quot;Tạo lớp mới &amp; Đặt PIN&quot;</b> để khởi tạo lớp đầu tiên.
+                </>
+              )}
             </div>
           )}
 
@@ -229,6 +296,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
                 onChange={(e) => setPin(e.target.value)}
                 className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
                 autoFocus
+                disabled={isVerifying}
               />
               <button
                 type="button"
@@ -251,10 +319,17 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
           <button
             id="btnUnlockTeacher"
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
+            disabled={isVerifying}
+            className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] disabled:opacity-60 py-3 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer"
           >
-            <KeyRound className="w-4 h-4" />
-            Mở khóa giao diện Giáo viên
+            {isVerifying ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <KeyRound className="w-4 h-4" />
+            )}
+            <span>
+              {isVerifying ? 'Đang xác thực...' : 'Mở khóa giao diện Giáo viên'}
+            </span>
           </button>
         </form>
       ) : (
