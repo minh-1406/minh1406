@@ -41,7 +41,7 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
 
     setIsVerifying(true);
     try {
-      await syncSchoolSecuritySettings();
+      await syncSchoolSecuritySettings(true);
       const currentUnionPin = getUnionPin();
       if (cleanPin === currentUnionPin) {
         onSuccess();
