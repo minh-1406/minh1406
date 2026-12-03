@@ -1,0 +1,175 @@
+import React, { useState } from 'react';
+import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { getShortSchoolHomeLabel } from '../utils/schoolBranding';
+import defaultLogoImg from '../assets/images/app-logo.jpg';
+
+interface PWAInstallButtonProps {
+  schoolName: string;
+  schoolLogo: string;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  schoolName,
+  schoolLogo,
+}) => {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showModal, setShowModal] = useState<boolean>(false);
+  const [installSuccess, setInstallSuccess] = useState<boolean>(false);
+
+  // Hide when already launched from home screen (standalone mode)
+  if (isInstalled) {
+    return null;
+  }
+
+  const hasCustomSchool = Boolean(schoolName && schoolName !== 'DEFAULT');
+  const iconPreviewSrc = schoolLogo || defaultLogoImg;
+  const shortLabel = getShortSchoolHomeLabel(schoolName);
+
+  const handleNativeInstall = async () => {
+    const accepted = await install();
+    if (accepted) {
+      setInstallSuccess(true);
+      setTimeout(() => setShowModal(false), 1800);
+    }
+  };
+
+  return (
+    <>
+      <button
+        id="btnAddToHomeScreen"
+        type="button"
+        onClick={() => {
+          setInstallSuccess(false);
+          setShowModal(true);
+        }}
+        className="flex items-center gap-1.5 px-3.5 py-2 bg-[#E1EEE8] hover:bg-[#d2e6dc] text-[#1F3B32] border border-[#3E7C6B]/40 rounded-full font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-xs"
+        title="Thêm ứng dụng ra màn hình chính điện thoại với biểu tượng Logo riêng của trường"
+      >
+        <Smartphone className="w-3.5 h-3.5 text-[#245346]" />
+        <span className="hidden sm:inline">Lưu ra màn hình</span>
+        <span className="sm:hidden">Cài app</span>
+      </button>
+
+      {showModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[130]">
+          <div className="bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#D7DCCB]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#E1EEE8] text-[#1F3B32] flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4 text-[#3E7C6B]" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-[#1B241F]">
+                    Thêm ra màn hình chính điện thoại
+                  </h3>
+                  <p className="text-[11px] text-[#5B6A61]">
+                    Mở nhanh 1 chạm với biểu tượng Logo riêng của trường
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="p-1.5 text-[#5B6A61] hover:text-[#1B241F] rounded-lg hover:bg-[#EEF1EC] cursor-pointer"
+                title="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Live Home Screen Icon Preview */}
+            <div className="bg-[#1F3B32] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 text-center shadow-inner">
+              <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-200/80">
+                Biểu tượng hiển thị trên màn hình điện thoại
+              </span>
+              <div className="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-lg flex items-center justify-center overflow-hidden border border-white/40">
+                <img
+                  src={iconPreviewSrc}
+                  alt={hasCustomSchool ? `Logo ${schoolName}` : 'Logo ứng dụng'}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <div className="text-xs font-bold text-white tracking-tight">
+                {shortLabel}
+              </div>
+              {hasCustomSchool && (
+                <div className="text-[10px] text-emerald-200/90">
+                  {schoolLogo
+                    ? `Đang sử dụng Logo riêng của ${schoolName}`
+                    : `${schoolName} chưa tải Logo riêng (BGH có thể tải trong Quản trị)`}
+                </div>
+              )}
+            </div>
+
+            {installSuccess ? (
+              <div className="p-3 bg-[#E1EEE8] border border-[#3E7C6B]/40 rounded-xl text-xs font-bold text-[#245346] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#3E7C6B]" />
+                <span>Đã thêm ứng dụng ra màn hình chính thành công!</span>
+              </div>
+            ) : (
+              <>
+                {isInstallable && (
+                  <button
+                    type="button"
+                    onClick={handleNativeInstall}
+                    className="w-full py-2.5 px-4 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-emerald-300" />
+                    <span>Cài ngay ra màn hình chính</span>
+                  </button>
+                )}
+
+                <div className="space-y-2.5 text-xs text-[#1B241F]">
+                  <div
+                    className={`p-3 rounded-xl border space-y-1 ${
+                      isIOS
+                        ? 'bg-[#E1EEE8] border-[#3E7C6B]/40'
+                        : 'bg-white border-[#D7DCCB]'
+                    }`}
+                  >
+                    <div className="font-extrabold text-[#1F3B32] flex items-center gap-1.5">
+                      <Share className="w-3.5 h-3.5 text-[#3E7C6B]" />
+                      <span>Trên iPhone / iPad (Safari):</span>
+                    </div>
+                    <p className="text-[#5B6A61] leading-relaxed">
+                      1. Mở link trường bằng <b>Safari</b> → Bấm nút <b>Chia sẻ</b> (biểu tượng ô vuông có mũi tên lên).
+                      <br />
+                      2. Kéo xuống chọn <b>&quot;Thêm vào Màn hình chính&quot;</b> → Bấm <b>Thêm</b>.
+                    </p>
+                  </div>
+
+                  <div
+                    className={`p-3 rounded-xl border space-y-1 ${
+                      !isIOS && !isInstallable
+                        ? 'bg-[#E1EEE8] border-[#3E7C6B]/40'
+                        : 'bg-white border-[#D7DCCB]'
+                    }`}
+                  >
+                    <div className="font-extrabold text-[#1F3B32] flex items-center gap-1.5">
+                      <MoreVertical className="w-3.5 h-3.5 text-[#3E7C6B]" />
+                      <span>Trên Android (Chrome):</span>
+                    </div>
+                    <p className="text-[#5B6A61] leading-relaxed">
+                      1. Mở link trường bằng <b>Chrome</b> → Bấm dấu <b>3 chấm (⋮)</b> ở góc trên bên phải.
+                      <br />
+                      2. Chọn <b>&quot;Thêm vào màn hình chính&quot;</b> hoặc <b>&quot;Cài đặt ứng dụng&quot;</b> → Bấm <b>Thêm</b>.
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowModal(false)}
+              className="w-full py-2 bg-[#EEF1EC] hover:bg-[#DCE1D8] text-[#1B241F] font-bold rounded-xl text-xs cursor-pointer transition-colors"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { UserRole } from '../types';
 import { getSchoolId, getSchoolName, getSchoolLogo } from '../utils/storage';
+import { applySchoolBrandingToDocument } from '../utils/schoolBranding';
+import { PWAInstallButton } from './PWAInstallButton';
 import logoImg from '../assets/images/app-logo.jpg';
 
 interface HeaderProps {
@@ -51,11 +53,11 @@ export const Header: React.FC<HeaderProps> = ({
       setSchoolId(currentId);
       setSchoolName(currentName);
       setSchoolLogo(currentLogo);
-      if (currentName && currentName !== 'DEFAULT') {
-        document.title = `Điểm Danh GPS — ${currentName}`;
-      } else {
-        document.title = 'Điểm Danh GPS — Quản Lý Chuyên Cần Thông Minh';
-      }
+      applySchoolBrandingToDocument({
+        schoolId: currentId,
+        schoolName: currentName,
+        schoolLogo: currentLogo,
+      });
     };
 
     syncHeaderSchool();
@@ -247,6 +249,8 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden sm:inline">Khóa Đoàn</span>
           </button>
         )}
+
+        <PWAInstallButton schoolName={schoolName} schoolLogo={schoolLogo} />
 
         {onOpenGuide && (
           <button

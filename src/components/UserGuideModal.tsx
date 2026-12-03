@@ -12,7 +12,10 @@ import {
   AlertTriangle,
   HelpCircle,
   Award,
+  FileDown,
+  Check,
 } from 'lucide-react';
+import { downloadUserGuideDocx } from '../utils/exportGuideDocx';
 
 interface UserGuideModalProps {
   isOpen: boolean;
@@ -21,6 +24,20 @@ interface UserGuideModalProps {
 
 export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose }) => {
   const [activeTab, setActiveTab] = useState<'student' | 'monitor' | 'teacher' | 'admin' | 'anticheat'>('student');
+  const [isExportingWord, setIsExportingWord] = useState<boolean>(false);
+  const [wordExported, setWordExported] = useState<boolean>(false);
+
+  const handleDownloadWord = async () => {
+    if (isExportingWord) return;
+    setIsExportingWord(true);
+    try {
+      await downloadUserGuideDocx();
+      setWordExported(true);
+      setTimeout(() => setWordExported(false), 3000);
+    } finally {
+      setIsExportingWord(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -38,13 +55,35 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 hover:bg-white/20 rounded-xl transition-colors cursor-pointer text-white"
-            title="Đóng"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isExportingWord}
+              onClick={handleDownloadWord}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#C98A3B] hover:bg-[#b57a30] text-[#1B241F] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs disabled:opacity-60"
+              title="Tải bản hướng dẫn ngắn gọn đầy đủ dạng file Word (.docx)"
+            >
+              {wordExported ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isExportingWord
+                  ? 'Đang tạo...'
+                  : wordExported
+                  ? 'Đã tải Word!'
+                  : 'Tải file Word (.docx)'}
+              </span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 hover:bg-white/20 rounded-xl transition-colors cursor-pointer text-white"
+              title="Đóng"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Tab Navigation */}
@@ -300,15 +339,28 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
         </div>
 
         {/* Footer */}
-        <div className="p-3.5 bg-[#EEF1E7] border-t border-[#D7DCCB] flex justify-between items-center text-xs text-[#5B6A61]">
-          <span>💡 Để xem tài liệu kỹ thuật chi tiết, vui lòng xem file <b>HUONG_DAN_SU_DUNG.md</b> trong mã nguồn.</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 bg-[#1F3B32] hover:bg-[#274A3E] text-white font-bold rounded-xl transition-colors cursor-pointer"
-          >
-            Đã hiểu &amp; Đóng
-          </button>
+        <div className="p-3.5 bg-[#EEF1E7] border-t border-[#D7DCCB] flex flex-wrap justify-between items-center gap-2 text-xs text-[#5B6A61]">
+          <span>
+            📄 Bạn có thể tải bản hướng dẫn tóm tắt đầy đủ dạng <b>Word (.docx)</b> để gửi nhóm Zalo GVCN &amp; Học sinh.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isExportingWord}
+              onClick={handleDownloadWord}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#3E7C6B] hover:bg-[#346a5b] text-white font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {wordExported ? <Check className="w-3.5 h-3.5" /> : <FileDown className="w-3.5 h-3.5" />}
+              <span>{wordExported ? 'Đã tải file Word!' : 'Tải file Word (.docx)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-[#1F3B32] hover:bg-[#274A3E] text-white font-bold rounded-xl transition-colors cursor-pointer"
+            >
+              Đã hiểu &amp; Đóng
+            </button>
+          </div>
         </div>
       </div>
     </div>

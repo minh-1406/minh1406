@@ -460,24 +460,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
       const img = new Image();
       img.onload = async () => {
         try {
-          const MAX_DIM = 240;
-          let w = img.width || 200;
-          let h = img.height || 200;
-          if (w > MAX_DIM || h > MAX_DIM) {
-            const ratio = Math.min(MAX_DIM / w, MAX_DIM / h);
-            w = Math.round(w * ratio);
-            h = Math.round(h * ratio);
+          const sizesToTry = [512, 360, 256];
+          let dataUrl = '';
+          for (const maxDim of sizesToTry) {
+            let w = img.width || maxDim;
+            let h = img.height || maxDim;
+            if (w > maxDim || h > maxDim) {
+              const ratio = Math.min(maxDim / w, maxDim / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.clearRect(0, 0, w, h);
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'high';
+              ctx.drawImage(img, 0, 0, w, h);
+            }
+            dataUrl = canvas.toDataURL('image/png');
+            if (dataUrl.length <= 160000) break;
           }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
-          }
-          // Preserve transparency with PNG for crisp school emblems/logos
-          const dataUrl = canvas.toDataURL('image/png');
           setCurrentSchoolLogo(dataUrl);
 
           if (activeSchoolId !== 'default') {
@@ -485,12 +490,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
             await syncSaveSchoolLogo(dataUrl, activeSchoolId);
             setSchoolBannerFeedback({
               type: 'success',
-              msg: `Đã tải lên và đồng bộ Logo đơn vị thành công! Logo đã hiển thị trên tiêu đề điểm danh của trường.`,
+              msg: `Đã tải lên và đồng bộ Logo đơn vị thành công! Logo sẽ hiển thị trên tiêu đề và tự động làm biểu tượng ứng dụng khi thêm ra màn hình chính điện thoại.`,
             });
           } else {
             setSchoolBannerFeedback({
               type: 'success',
-              msg: `Đã chọn Logo đơn vị! Hãy nhập Tên trường và bấm "Lưu Tên Trường & Kích Hoạt" để xuất Link riêng cho trường của bạn.`,
+              msg: `Đã chọn Logo đơn vị! Hãy nhập Tên trường và bấm "Lưu Tên Trường & Kích Hoạt" để xuất Link riêng kèm biểu tượng Logo của trường.`,
             });
           }
         } catch (err) {
@@ -1127,7 +1132,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-[#5B6A61] leading-relaxed">
-                  <b>Tên trường &amp; Logo riêng cho từng đơn vị:</b> BGH mỗi trường tự nhập tên trường và bấm <b>"Tải Logo"</b> để đưa biểu trưng của trường mình lên hệ thống. Logo và tên trường sẽ hiển thị trực tiếp trên tiêu đề điểm danh của trường đó; mọi dữ liệu hoàn toàn tách biệt với các trường khác.
+                  <b>Tên trường &amp; Logo riêng cho từng đơn vị:</b> BGH mỗi trường tự nhập tên trường và bấm <b>&quot;Tải Logo&quot;</b> để đưa biểu trưng của trường mình lên hệ thống. Logo trường không chỉ hiển thị trên tiêu đề mà còn <b>tự động làm biểu tượng ứng dụng (icon) khi giáo viên/học sinh thêm ra màn hình chính điện thoại</b>; mọi dữ liệu tách biệt 100% giữa các trường.
                 </p>
               </div>
             </div>
