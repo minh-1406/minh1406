@@ -77,14 +77,28 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
+function isOfflineError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = String((err as { message?: unknown }).message || err || '');
+  return (
+    /client is offline/i.test(msg) ||
+    /could not reach cloud firestore backend/i.test(msg) ||
+    /failed to get document because the client is offline/i.test(msg)
+  );
+}
+
 function logFirestoreIssue(context: string, err: unknown): void {
-  if (isQuotaExceededError(err)) {
+  if (isQuotaExceededError(err) || isOfflineError(err)) {
     const now = Date.now();
     quotaCooldownUntil = now + QUOTA_COOLDOWN_MS;
     if (now - lastQuotaWarnAt > 15_000) {
       lastQuotaWarnAt = now;
       console.warn(
-        `[Firestore] ${context}: Đã chạm giới hạn lượt đọc miễn phí trong ngày, tạm dùng dữ liệu lưu cục bộ.`
+        `[Firestore] ${context}: ${
+          isOfflineError(err)
+            ? 'Thiết bị đang ngoại tuyến hoặc kết nối mạng chập chờn, sử dụng dữ liệu lưu cục bộ.'
+            : 'Đã chạm giới hạn lượt đọc miễn phí trong ngày, tạm dùng dữ liệu lưu cục bộ.'
+        }`
       );
     }
     return;
