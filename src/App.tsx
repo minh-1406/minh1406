@@ -323,6 +323,7 @@ export default function App() {
           role={role}
           setRole={setRole}
           lockedRole={lockedRole}
+          currentLop={role === 'teacher' ? teacherAuth.activeClass || selectedLop : role === 'student' ? selectedLop : ''}
           isTeacherUnlocked={teacherAuth.isAuthenticated}
           onLockTeacher={handleLockTeacher}
           isAdminUnlocked={adminAuth.isAuthenticated}
@@ -370,6 +371,7 @@ export default function App() {
                 >
                   <TeacherLockScreen
                     targetLop={selectedLop}
+                    isLockedPortal={Boolean(lockedRole)}
                     onSuccess={handleTeacherAuthSuccess}
                     onCancel={() => {
                       if (!lockedRole) setRole('student');
@@ -400,6 +402,7 @@ export default function App() {
                   transition={{ duration: 0.18 }}
                 >
                   <AdminLockScreen
+                    isLockedPortal={Boolean(lockedRole)}
                     onSuccess={handleAdminAuthSuccess}
                     onCancel={() => {
                       if (!lockedRole) setRole('student');
@@ -431,6 +434,7 @@ export default function App() {
                   transition={{ duration: 0.18 }}
                 >
                   <UnionLockScreen
+                    isLockedPortal={Boolean(lockedRole)}
                     onSuccess={handleUnionAuthSuccess}
                     onCancel={() => {
                       if (!lockedRole) setRole('student');

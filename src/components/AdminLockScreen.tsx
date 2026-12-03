@@ -16,11 +16,13 @@ import { SchoolQuickConnect } from './SchoolQuickConnect';
 interface AdminLockScreenProps {
   onSuccess: () => void;
   onCancel: () => void;
+  isLockedPortal?: boolean;
 }
 
 export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
   onSuccess,
   onCancel,
+  isLockedPortal = false,
 }) => {
   const [pin, setPin] = useState<string>('');
   const [showPin, setShowPin] = useState<boolean>(false);
@@ -140,17 +142,18 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
         </button>
       </form>
 
-      {/* Back to Student */}
-      <div className="mt-5 pt-4 border-t border-[#D7DCCB] text-center">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B6A61] hover:text-[#1B241F] transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Quay lại vai trò Học sinh</span>
-        </button>
-      </div>
+      {!isLockedPortal && (
+        <div className="mt-5 pt-4 border-t border-[#D7DCCB] text-center">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B6A61] hover:text-[#1B241F] transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Quay lại vai trò Học sinh</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

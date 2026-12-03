@@ -29,12 +29,14 @@ interface TeacherLockScreenProps {
   onSuccess: (lop: string, isMaster: boolean) => void;
   onCancel: () => void;
   targetLop?: string;
+  isLockedPortal?: boolean;
 }
 
 export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   onSuccess,
   onCancel,
   targetLop,
+  isLockedPortal = false,
 }) => {
   const [schoolId, setSchoolId] = useState<string>(() => getSchoolId());
   const [lopList, setLopList] = useState<string[]>(() => getLopList());
@@ -65,8 +67,11 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       ]);
       const latestList = classes.length > 0 ? classes : getLopList();
       setLopList(latestList);
+      const matchedTarget = targetLop
+        ? latestList.find((l) => l.toLowerCase() === targetLop.trim().toLowerCase()) || ''
+        : '';
       setSelectedLop((prev) => {
-        if (targetLop && latestList.includes(targetLop)) return targetLop;
+        if (matchedTarget) return matchedTarget;
         if (prev && latestList.includes(prev)) return prev;
         return latestList[0] || '';
       });
@@ -410,17 +415,18 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
         </form>
       )}
 
-      {/* Back to Student button */}
-      <div className="mt-5 pt-4 border-t border-[#D7DCCB] text-center">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B6A61] hover:text-[#1B241F] transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Quay lại vai trò Học sinh</span>
-        </button>
-      </div>
+      {!isLockedPortal && (
+        <div className="mt-5 pt-4 border-t border-[#D7DCCB] text-center">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B6A61] hover:text-[#1B241F] transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Quay lại vai trò Học sinh</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

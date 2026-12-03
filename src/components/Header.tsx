@@ -18,6 +18,7 @@ interface HeaderProps {
   role: UserRole;
   setRole: (role: UserRole) => void;
   lockedRole?: UserRole | null;
+  currentLop?: string;
   isTeacherUnlocked: boolean;
   onLockTeacher: () => void;
   isAdminUnlocked: boolean;
@@ -32,6 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
   role,
   setRole,
   lockedRole,
+  currentLop,
   isTeacherUnlocked,
   onLockTeacher,
   isAdminUnlocked,
@@ -261,6 +263,8 @@ export const Header: React.FC<HeaderProps> = ({
           schoolName={schoolName}
           schoolLogo={schoolLogo}
           lockedRole={lockedRole}
+          currentRole={role}
+          currentLop={currentLop}
         />
 
         {onOpenGuide && (

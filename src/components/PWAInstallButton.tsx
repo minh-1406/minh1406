@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2, RefreshCw, ExternalLink } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getShortSchoolHomeLabel } from '../utils/schoolBranding';
-import { getSchoolId } from '../utils/storage';
+import { getSchoolId, buildSchoolUrl } from '../utils/storage';
 import { UserRole } from '../types';
 import defaultLogoImg from '../assets/images/app-logo.jpg';
 
@@ -10,6 +10,8 @@ interface PWAInstallButtonProps {
   schoolName: string;
   schoolLogo: string;
   lockedRole?: UserRole | null;
+  currentRole?: UserRole;
+  currentLop?: string;
 }
 
 function getPinnedPortalLabel(lockedRole?: UserRole | null): string {
@@ -31,6 +33,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   schoolName,
   schoolLogo,
   lockedRole,
+  currentRole,
+  currentLop,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showModal, setShowModal] = useState<boolean>(false);
@@ -66,6 +70,46 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     hasCustomSchool &&
     hasCustomSchoolLogo &&
     (ssrBranding?.schoolId !== currentSchoolId || !ssrBranding?.hasCustomLogo);
+
+  const urlParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const urlRole = urlParams?.get('role')?.trim().toLowerCase() || '';
+  const urlLop = urlParams?.get('lop')?.trim() || '';
+
+  const effectiveRole = lockedRole || currentRole || 'student';
+  const shouldPinSpecificClass =
+    (effectiveRole === 'student' || effectiveRole === 'teacher') &&
+    Boolean(currentLop && currentLop.trim()) &&
+    urlLop !== currentLop.trim();
+  const shouldPinRolePortal =
+    !lockedRole && Boolean(currentRole && currentRole !== 'student');
+
+  const canSwitchToExactPortalUrl =
+    currentSchoolId !== 'default' &&
+    (shouldPinRolePortal || (Boolean(urlRole) && shouldPinSpecificClass));
+
+  const pinnedPortalTargetUrl = canSwitchToExactPortalUrl
+    ? buildSchoolUrl(currentSchoolId, {
+        role: effectiveRole,
+        lop:
+          effectiveRole === 'student' || effectiveRole === 'teacher'
+            ? currentLop?.trim() || undefined
+            : undefined,
+      })
+    : '';
+
+  const pinnedPortalActionLabel =
+    effectiveRole === 'admin'
+      ? 'Mở riêng Cổng Quản Trị (BGH) để ghim thẳng khi cài'
+      : effectiveRole === 'union'
+      ? 'Mở riêng Cổng Đoàn Trường để ghim thẳng khi cài'
+      : effectiveRole === 'teacher'
+      ? currentLop
+        ? `Ghim thẳng Cổng GVCN Lớp ${currentLop}`
+        : 'Mở riêng Cổng Giáo Viên để ghim thẳng khi cài'
+      : currentLop
+      ? `Ghim thẳng Cổng Học Sinh Lớp ${currentLop}`
+      : 'Ghim riêng cổng này';
 
   const handleNativeInstall = async () => {
     const accepted = await install();
@@ -170,6 +214,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   >
                     <RefreshCw className="w-4 h-4" />
                     <span>Tải lại trang để nạp Logo trường trước khi cài</span>
+                  </button>
+                )}
+
+                {canSwitchToExactPortalUrl && pinnedPortalTargetUrl && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.assign(pinnedPortalTargetUrl)}
+                    className="w-full py-2.5 px-4 bg-[#E1EEE8] hover:bg-[#d2e6dc] text-[#1F3B32] border border-[#3E7C6B]/40 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#245346] shrink-0" />
+                    <span>{pinnedPortalActionLabel}</span>
                   </button>
                 )}
 
