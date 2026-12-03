@@ -70,6 +70,7 @@ import {
 } from '../utils/storage';
 import systemLogoImg from '../assets/images/app-logo.jpg';
 import {
+  subscribeAllSchoolData,
   syncFromFirestore,
   syncSaveMasterPin,
   syncSaveMaxLateDays,
@@ -649,7 +650,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setDraftSchoolLogo('');
 
       // 4. Sync data strictly from this school's isolated Firestore namespace (loads THIS school's own logo if any)
-      await syncFromFirestore(true);
+      await syncFromFirestore();
 
       const successObj = {
         type: 'success' as const,
@@ -747,18 +748,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Manual force-sync from Firestore
   const handleManualSync = async () => {
     setIsSyncing(true);
-    await syncFromFirestore(true);
+    await syncFromFirestore();
     refreshData();
     setTimeout(() => {
       setIsSyncing(false);
     }, 400);
   };
 
-  // Refresh local view state when date or activeSchoolId changes (App.tsx owns the single subscribeAllSchoolData listener)
+  // Real-time synchronization lifecycle (re-subscribes automatically when activeSchoolId changes)
   useEffect(() => {
     refreshData();
+    syncFromFirestore().then(() => refreshData());
 
-    // 1. React to local storage updates within the same browser / tabs (including App.tsx snapshot writes)
+    // 1. Real-time Firestore snapshot listeners for classes, rosters, configs, and days of activeSchoolId
+    const unsubFirestore = subscribeAllSchoolData(() => {
+      refreshData();
+    });
+
+    // 2. React to local storage updates within the same browser / tabs
     const handleStorageUpdate = () => {
       refreshData();
     };
@@ -766,12 +773,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     window.addEventListener('app_storage_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    // 2. Fallback periodic local UI refresh heartbeat (zero Firestore reads)
+    // 3. Fallback periodic heartbeat
     const timer = setInterval(() => {
       refreshData();
     }, 3000);
 
     return () => {
+      unsubFirestore();
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
       clearInterval(timer);

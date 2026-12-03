@@ -9,7 +9,7 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const VALID_ROLES = new Set(['student', 'teacher', 'admin', 'union']);
-const META_CACHE_TTL_MS = 300_000;
+const META_CACHE_TTL_MS = 15_000;
 const schoolMetaCache = new Map();
 const renderedIconCache = new Map();
 

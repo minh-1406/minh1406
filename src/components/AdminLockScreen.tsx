@@ -41,7 +41,7 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
 
     setIsVerifying(true);
     try {
-      await syncSchoolSecuritySettings(true);
+      await syncSchoolSecuritySettings();
       const currentMasterPin = getMasterPin();
       if (cleanPin === currentMasterPin) {
         onSuccess();

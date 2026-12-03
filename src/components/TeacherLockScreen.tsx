@@ -128,8 +128,8 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       // Always refresh BOTH school security (Master PIN) and class PIN from Firestore
       // so fresh PWA launches with empty localStorage verify against authoritative server PINs
       await Promise.all([
-        syncSchoolSecuritySettings(true),
-        selectedLop ? syncFetchClassPin(selectedLop, true) : Promise.resolve(),
+        syncSchoolSecuritySettings(),
+        selectedLop ? syncFetchClassPin(selectedLop) : Promise.resolve(),
       ]);
 
       const res = checkClassPin(selectedLop, pin);

@@ -23,6 +23,7 @@ import {
   buildSchoolUrl,
 } from './utils/storage';
 import {
+  syncFromFirestore,
   subscribeAllSchoolData,
   syncStudentBootstrap,
   syncSchoolSecuritySettings,
@@ -204,7 +205,9 @@ export default function App() {
     } else if (role === 'admin' || role === 'union') {
       const isUnlocked = role === 'admin' ? adminAuth.isAuthenticated : unionAuth.isAuthenticated;
       if (isUnlocked) {
-        applyInitialClassSelection();
+        syncFromFirestore().then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
         unsubscribe = subscribeAllSchoolData(() => {
           if (!cancelled) {
             const classes = getLopList();
