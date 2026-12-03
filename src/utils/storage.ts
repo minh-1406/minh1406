@@ -35,8 +35,8 @@ export function localTimeKey(d: Date = new Date()): string {
 export function addMinutesToTime(timeStr: string, minutesToAdd: number): string {
   if (!timeStr || !timeStr.includes(':')) return timeStr;
   const [h, m] = timeStr.split(':').map(Number);
-  const totalMins = h * 60 + m + minutesToAdd;
-  const newH = Math.floor(totalMins / 60) % 24;
+  const totalMins = Math.min(23 * 60 + 59, Math.max(0, h * 60 + m + minutesToAdd));
+  const newH = Math.floor(totalMins / 60);
   const newM = totalMins % 60;
   return `${pad(newH)}:${pad(newM)}`;
 }

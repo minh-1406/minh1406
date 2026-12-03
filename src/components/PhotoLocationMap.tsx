@@ -21,6 +21,11 @@ interface PhotoLocationMapProps {
   classLat?: number | null;
   classLng?: number | null;
   classRadius?: number | null;
+  exifLat?: number | null;
+  exifLng?: number | null;
+  exifAltitude?: number | null;
+  exifDistanceToClass?: number | null;
+  exifVsDeviceDistance?: number | null;
   captureTime?: string;
   submitTime?: string;
   heightClass?: string;
@@ -28,7 +33,7 @@ interface PhotoLocationMapProps {
 
 const reverseGeocodeCache = new Map<string, string>();
 
-function createPinIcon(variant: 'bcs' | 'class') {
+function createPinIcon(variant: 'bcs' | 'class' | 'exif') {
   if (variant === 'bcs') {
     return L.divIcon({
       className: 'custom-gps-pin-bcs',
@@ -43,6 +48,20 @@ function createPinIcon(variant: 'bcs' | 'class') {
       iconSize: [34, 34],
       iconAnchor: [17, 17],
       popupAnchor: [0, -16],
+    });
+  }
+
+  if (variant === 'exif') {
+    return L.divIcon({
+      className: 'custom-gps-pin-exif',
+      html: `
+        <div style="width:28px;height:28px;border-radius:9999px;background:#7C3AED;border:3px solid #FFFFFF;box-shadow:0 3px 10px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-size:13px;">
+          📷
+        </div>
+      `,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+      popupAnchor: [0, -14],
     });
   }
 
@@ -67,6 +86,11 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
   classLat,
   classLng,
   classRadius,
+  exifLat,
+  exifLng,
+  exifAltitude,
+  exifDistanceToClass,
+  exifVsDeviceDistance,
   captureTime,
   submitTime,
   heightClass = 'h-[260px] sm:h-[320px]',
@@ -86,6 +110,13 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
     !isNaN(classLat) &&
     !isNaN(classLng) &&
     (classLat !== 0 || classLng !== 0);
+
+  const hasValidExifGps =
+    typeof exifLat === 'number' &&
+    typeof exifLng === 'number' &&
+    !isNaN(exifLat) &&
+    !isNaN(exifLng) &&
+    (exifLat !== 0 || exifLng !== 0);
 
   const isWithinRadius =
     distance != null && classRadius != null && classRadius > 0
@@ -163,7 +194,7 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
 
     const boundsPoints: L.LatLngExpression[] = [[lat, lng]];
 
-    // Accuracy radius circle around BCS check-in point
+    // Accuracy radius circle around BCS device check-in point
     if (accuracy && accuracy > 0) {
       L.circle([lat, lng], {
         radius: Math.min(accuracy, 150),
@@ -215,7 +246,43 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
       ).addTo(map);
     }
 
-    // Main BCS check-in location marker
+    // Embedded EXIF GPS pin from inside the photo file itself (purple camera marker)
+    if (hasValidExifGps && exifLat != null && exifLng != null) {
+      boundsPoints.push([exifLat, exifLng]);
+
+      const exifMarker = L.marker([exifLat, exifLng], {
+        icon: createPinIcon('exif'),
+        zIndexOffset: 450,
+      }).addTo(map);
+
+      exifMarker.bindPopup(
+        `<div style="font-size:12px;line-height:1.45;min-width:195px;">
+          <strong style="color:#6D28D9;">📷 GPS nhúng trong EXIF ảnh gốc</strong><br/>
+          <span style="font-family:monospace;">${exifLat.toFixed(6)}, ${exifLng.toFixed(6)}</span>
+          ${exifAltitude != null ? `<br/><span>Độ cao: <b>${exifAltitude}m</b></span>` : ''}
+          ${exifDistanceToClass != null ? `<br/><span>Cách tâm lớp: <b>~${Math.round(exifDistanceToClass)}m</b></span>` : ''}
+          ${exifVsDeviceDistance != null ? `<br/><span>Lệch máy BCS lúc gửi: <b>~${Math.round(exifVsDeviceDistance)}m</b></span>` : ''}
+        </div>`
+      );
+
+      // Draw purple dashed line between photo's EXIF GPS and BCS device GPS when distinct
+      if (exifVsDeviceDistance == null || exifVsDeviceDistance > 3) {
+        L.polyline(
+          [
+            [exifLat, exifLng],
+            [lat, lng],
+          ],
+          {
+            color: '#7C3AED',
+            weight: 2.5,
+            dashArray: '4 6',
+            opacity: 0.9,
+          }
+        ).addTo(map);
+      }
+    }
+
+    // Main BCS check-in location marker (red pulsing pin)
     const bcsMarker = L.marker([lat, lng], {
       icon: createPinIcon('bcs'),
       zIndexOffset: 500,
@@ -224,7 +291,7 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
     bcsMarker
       .bindPopup(
         `<div style="font-size:12px;line-height:1.45;min-width:190px;">
-          <strong style="color:#DC2626;">📍 Vị trí BCS điểm danh hộ</strong><br/>
+          <strong style="color:#DC2626;">📍 GPS thiết bị BCS lúc gửi</strong><br/>
           <span style="font-family:monospace;">${lat.toFixed(6)}, ${lng.toFixed(6)}</span>
           ${accuracy ? `<br/><span>Sai số GPS: <b>±${Math.round(accuracy)}m</b></span>` : ''}
           ${distance != null ? `<br/><span>Cách tâm lớp: <b>~${Math.round(distance)}m</b></span>` : ''}
@@ -241,7 +308,6 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
       map.setView([lat, lng], 18);
     }
 
-    // Ensure crisp rendering inside animated modal / tab switch
     const resizeTimer = window.setTimeout(() => {
       map.invalidateSize();
     }, 180);
@@ -261,7 +327,24 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
       mapRef.current = null;
       tileLayerRef.current = null;
     };
-  }, [lat, lng, accuracy, distance, classLat, classLng, classRadius, hasValidClassCenter, captureTime, submitTime]);
+  }, [
+    lat,
+    lng,
+    accuracy,
+    distance,
+    classLat,
+    classLng,
+    classRadius,
+    hasValidClassCenter,
+    exifLat,
+    exifLng,
+    exifAltitude,
+    exifDistanceToClass,
+    exifVsDeviceDistance,
+    hasValidExifGps,
+    captureTime,
+    submitTime,
+  ]);
 
   // Switch between Street (OSM) and Satellite (Esri) tiles cleanly
   useEffect(() => {
@@ -314,7 +397,7 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 text-emerald-300 text-xs font-bold">
           <MapPin className="w-4 h-4 text-red-400 shrink-0" />
-          <span>Vị trí BCS lúc điểm danh hộ</span>
+          <span>Bản đồ đối chiếu vị trí điểm danh</span>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -351,12 +434,18 @@ export const PhotoLocationMap: React.FC<PhotoLocationMapProps> = ({
         <div className="flex items-center gap-3 flex-wrap text-[11px] text-slate-300">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-red-500 border border-white inline-block" />
-            Vị trí BCS chụp ảnh
+            GPS máy BCS lúc gửi
           </span>
+          {hasValidExifGps && (
+            <span className="inline-flex items-center gap-1.5 text-violet-200 font-semibold">
+              <span className="w-2.5 h-2.5 rounded-full bg-violet-500 border border-white inline-block" />
+              GPS nhúng trong EXIF ảnh
+            </span>
+          )}
           {hasValidClassCenter && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white inline-block" />
-              Tâm lớp học {classRadius ? `(Bán kính ${classRadius}m)` : ''}
+              Tâm lớp {classRadius ? `(${classRadius}m)` : ''}
             </span>
           )}
         </div>

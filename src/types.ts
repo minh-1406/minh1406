@@ -42,6 +42,33 @@ export interface SystemSettings {
   maxLateDays: number; // Số ngày cho phép nộp & duyệt đơn trễ do BGH cấu hình
 }
 
+export interface PhotoExifMetadata {
+  hasExif: boolean;
+  dateTimeOriginal?: string | null;
+  dateTimeOriginalRaw?: string | null;
+  dateTimeModified?: string | null;
+  fileLastModified?: number | null;
+  exifLat?: number | null;
+  exifLng?: number | null;
+  exifAltitude?: number | null;
+  exifGpsTimestamp?: string | null;
+  cameraMake?: string | null;
+  cameraModel?: string | null;
+  lensModel?: string | null;
+  software?: string | null;
+  isEditedSoftware?: boolean;
+  imageWidth?: number | null;
+  imageHeight?: number | null;
+  fileName?: string | null;
+  fileSizeKB?: number | null;
+  fileType?: string | null;
+  captureToSubmitDiffMin?: number | null;
+  exifDistanceToClass?: number | null;
+  exifVsDeviceDistance?: number | null;
+  validityLevel?: 'verified' | 'warning' | 'suspicious';
+  validityNotes?: string[];
+}
+
 export interface AttendanceRecord {
   name: string;
   status: AttendanceStatus;
@@ -56,6 +83,7 @@ export interface AttendanceRecord {
   proxyPhoto?: string | null;
   proxyPhotoCaptureTime?: string | null;
   proxyPhotoRawFingerprint?: string;
+  proxyPhotoMetadata?: PhotoExifMetadata | null;
   proxyLat?: number;
   proxyLng?: number;
   proxyAccuracy?: number;

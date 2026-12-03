@@ -41,6 +41,7 @@ import {
   AttendanceStatus,
   TeacherAuthState,
   SpecialCheckinRule,
+  PhotoExifMetadata,
 } from '../types';
 import {
   getRoster,
@@ -224,6 +225,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       classLat?: number | null;
       classLng?: number | null;
       classRadius?: number | null;
+      photoMetadata?: PhotoExifMetadata | null;
     }> = [];
 
     roster.forEach((student) => {
@@ -267,6 +269,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
           classLat: rec.proxyClassLat ?? config.lat ?? null,
           classLng: rec.proxyClassLng ?? config.lng ?? null,
           classRadius: rec.proxyClassRadius ?? config.radius ?? null,
+          photoMetadata: rec.proxyPhotoMetadata ?? null,
         });
       }
     });
@@ -2993,11 +2996,12 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                           classLng: rec?.proxyClassLng ?? config.lng ?? null,
                                           classRadius: rec?.proxyClassRadius ?? config.radius ?? null,
                                           isProxyPhoto: true,
+                                          photoMetadata: rec?.proxyPhotoMetadata ?? null,
                                         })
                                       }
                                       className="text-[10px] text-indigo-700 hover:underline font-bold cursor-pointer"
                                     >
-                                      {(rec?.proxyLat ?? rec?.checkinLat) != null ? '📍 Ảnh & Vị trí' : 'Phóng to'}
+                                      {(rec?.proxyLat ?? rec?.checkinLat) != null ? '📍 Ảnh & EXIF' : 'Phóng to'}
                                     </button>
                                   </div>
                                   <div className="flex items-center gap-2">
@@ -3018,6 +3022,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                           classLng: rec?.proxyClassLng ?? config.lng ?? null,
                                           classRadius: rec?.proxyClassRadius ?? config.radius ?? null,
                                           isProxyPhoto: true,
+                                          photoMetadata: rec?.proxyPhotoMetadata ?? null,
                                         })
                                       }
                                       className="w-12 h-12 object-cover rounded-lg border border-indigo-300 cursor-pointer shadow-2xs shrink-0 hover:opacity-90 transition-opacity"
@@ -3025,11 +3030,19 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                     <div className="text-[10px] font-mono space-y-0.5 text-slate-700">
                                       <div><b>Chụp:</b> {proxyCaptureTime || '—'}</div>
                                       <div><b>Gửi:</b> {rec?.checkinTime ? format24hDateTime(rec.checkinTime) : format24hDateTime(Date.now())}</div>
-                                      {(rec?.proxyLat ?? rec?.checkinLat) != null && (
-                                        <div className="text-emerald-800 font-sans font-bold">
-                                          📍 Có định vị GPS (Bấm ảnh xem vị trí)
+                                      {rec?.proxyPhotoMetadata?.validityLevel === 'suspicious' ? (
+                                        <div className="text-red-700 font-sans font-extrabold">
+                                          🚨 Nghi vấn EXIF/GPS (Bấm kiểm tra)
                                         </div>
-                                      )}
+                                      ) : rec?.proxyPhotoMetadata?.validityLevel === 'verified' ? (
+                                        <div className="text-emerald-800 font-sans font-bold">
+                                          ✅ EXIF & GPS khớp (Bấm xem hồ sơ)
+                                        </div>
+                                      ) : (rec?.proxyLat ?? rec?.checkinLat) != null ? (
+                                        <div className="text-amber-800 font-sans font-bold">
+                                          📍 Có GPS — Bấm đối chiếu EXIF
+                                        </div>
+                                      ) : null}
                                     </div>
                                   </div>
                                   {rec?.excuseReason && (
@@ -3694,6 +3707,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                   classLng: item.classLng,
                                   classRadius: item.classRadius,
                                   isProxyPhoto: item.type === 'proxy',
+                                  photoMetadata: item.photoMetadata ?? null,
                                 })
                               }
                             />
@@ -3707,11 +3721,19 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                               >
                                 {item.typeLabel}
                               </span>
-                              {item.lat != null && item.lng != null && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-600 text-white shadow-sm">
-                                  📍 GPS
+                              {item.photoMetadata?.validityLevel === 'suspicious' ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-red-600 text-white shadow-sm">
+                                  🚨 Nghi vấn EXIF
                                 </span>
-                              )}
+                              ) : item.photoMetadata?.validityLevel === 'verified' ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-600 text-white shadow-sm">
+                                  ✅ EXIF khớp
+                                </span>
+                              ) : item.lat != null && item.lng != null ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-amber-600 text-white shadow-sm">
+                                  📍 GPS/EXIF
+                                </span>
+                              ) : null}
                             </div>
                             <button
                               type="button"
@@ -3729,11 +3751,12 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                   classLng: item.classLng,
                                   classRadius: item.classRadius,
                                   isProxyPhoto: item.type === 'proxy',
+                                  photoMetadata: item.photoMetadata ?? null,
                                 })
                               }
                               className="absolute bottom-2 right-2 px-2 py-1 bg-black/75 hover:bg-black text-white text-[10px] font-bold rounded-lg cursor-pointer"
                             >
-                              {item.lat != null && item.lng != null ? '📍 Xem ảnh & vị trí' : '🔍 Phóng to'}
+                              {item.lat != null && item.lng != null ? '📍 Đối chiếu EXIF & GPS' : '🔍 Phóng to'}
                             </button>
                           </div>
 

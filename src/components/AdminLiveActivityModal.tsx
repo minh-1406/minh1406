@@ -526,6 +526,7 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
                             classLng: rec?.proxyClassLng ?? cfg?.lng ?? null,
                             classRadius: rec?.proxyClassRadius ?? cfg?.radius ?? null,
                             isProxyPhoto: isProxy,
+                            photoMetadata: rec?.proxyPhotoMetadata ?? null,
                           });
                         }}
                         className="px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5 shadow-2xs"
@@ -533,7 +534,7 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
                         <Eye className="w-3.5 h-3.5" />
                         <span>
                           {(item.record?.proxyLat ?? item.record?.checkinLat) != null
-                            ? 'Xem ảnh & vị trí GPS'
+                            ? 'Xem ảnh, EXIF & GPS'
                             : 'Xem minh chứng ảnh'}
                         </span>
                       </button>

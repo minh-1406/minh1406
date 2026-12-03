@@ -35,7 +35,10 @@ import {
   getSchoolId,
   getClassLogs,
   setClassLogs,
+  getClassConfig,
   localDateKey,
+  localTimeKey,
+  addMinutesToTime,
   checkAndApplyDebtExpiration,
 } from './storage';
 
@@ -751,6 +754,8 @@ export interface AtomicAttendanceResult {
   ok: boolean;
   reasonCode?:
     | 'closed'
+    | 'not_started'
+    | 'expired'
     | 'locked_absent'
     | 'already_gps'
     | 'already_proxy'
@@ -864,9 +869,38 @@ export async function syncAtomicAttendanceUpdate(params: {
     const cols = getSchoolCollections();
     const dayDocRef = doc(cols.daysCol, docId);
     const checkinDocRef = doc(cols.checkinsCol, checkinId);
+    const configDocRef = doc(cols.configsCol, slug);
 
-    // 1. Non-transactional pre-check on class day summary (avoids 45-student write contention on daysCol)
-    const daySnap = await getDoc(dayDocRef);
+    // 1. Fetch latest day summary & class config in parallel to enforce closed status & time window strictly
+    const [daySnap, configSnap] = await Promise.all([getDoc(dayDocRef), getDoc(configDocRef)]);
+    const remoteCfg = configSnap.exists() ? (configSnap.data() as ClassConfig) : null;
+    const effectiveCfg = remoteCfg || getClassConfig(cleanLop);
+
+    if (effectiveCfg && effectiveCfg.startTime && effectiveCfg.endTime) {
+      const nowTime = localTimeKey();
+      const lateEndTime = addMinutesToTime(effectiveCfg.endTime, 10);
+      if (nowTime < effectiveCfg.startTime) {
+        return {
+          ok: false,
+          reasonCode: 'not_started',
+          message:
+            params.mode === 'monitor_proxy'
+              ? `Chưa đến giờ điểm danh (bắt đầu lúc ${effectiveCfg.startTime}). Ban Cán Sự chưa thể điểm danh hộ!`
+              : `Chưa đến giờ điểm danh — bắt đầu lúc ${effectiveCfg.startTime}.`,
+        };
+      }
+      if (nowTime > lateEndTime) {
+        return {
+          ok: false,
+          reasonCode: 'expired',
+          message:
+            params.mode === 'monitor_proxy'
+              ? `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${effectiveCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Ban Cán Sự không thể tiếp tục điểm danh hộ nữa!`
+              : `Đã quá giờ điểm danh (${effectiveCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Không thể điểm danh được nữa.`,
+        };
+      }
+    }
+
     const dayStatus: 'open' | 'closed' = daySnap.exists() ? (daySnap.data()?.status || 'open') : 'open';
     const dayDeletedAt: number = daySnap.exists() ? (daySnap.data()?.deletedAt?.[cleanId] || 0) : 0;
     const dayExistingRecord: AttendanceRecord | undefined = daySnap.exists()
@@ -945,6 +979,25 @@ export async function syncAtomicAttendanceUpdate(params: {
     return txResult;
   } catch (e) {
     console.error('Error in syncAtomicAttendanceUpdate, falling back to local:', e);
+    const localCfg = getClassConfig(cleanLop);
+    if (localCfg && localCfg.startTime && localCfg.endTime) {
+      const nowTime = localTimeKey();
+      const lateEndTime = addMinutesToTime(localCfg.endTime, 10);
+      if (nowTime < localCfg.startTime) {
+        return {
+          ok: false,
+          reasonCode: 'not_started',
+          message: `Chưa đến giờ điểm danh (bắt đầu lúc ${localCfg.startTime}).`,
+        };
+      }
+      if (nowTime > lateEndTime) {
+        return {
+          ok: false,
+          reasonCode: 'expired',
+          message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${localCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Không thể điểm danh được nữa!`,
+        };
+      }
+    }
     const localDay = sGet<DayData>(key, { status: 'open', records: {} });
     const conflict = evaluateConflict(localDay.status, localDay.records[cleanId]);
     if (conflict) return conflict;

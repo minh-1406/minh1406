@@ -1693,6 +1693,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             classLng: rec.proxyClassLng ?? classCfg?.lng ?? null,
                             classRadius: rec.proxyClassRadius ?? classCfg?.radius ?? null,
                             isProxyPhoto: true,
+                            photoMetadata: rec.proxyPhotoMetadata ?? null,
                           });
                         }
                         if (rec.excusePhoto && rec.checkinSource !== 'monitor_proxy') {
@@ -1902,6 +1903,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                             classLng: rec?.proxyClassLng ?? cfg?.lng ?? null,
                                             classRadius: rec?.proxyClassRadius ?? cfg?.radius ?? null,
                                             isProxyPhoto: true,
+                                            photoMetadata: rec?.proxyPhotoMetadata ?? null,
                                           });
                                         }}
                                         className="inline-flex items-center gap-1 text-indigo-700 hover:text-indigo-900 font-bold underline cursor-pointer text-left"
@@ -1909,18 +1911,26 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                         <Eye className="w-3.5 h-3.5 flex-shrink-0" />
                                         <span>
                                           {(rec?.proxyLat ?? rec?.checkinLat) != null
-                                            ? '📍 Xem ảnh & vị trí BCS'
+                                            ? '📍 Xem ảnh, EXIF & GPS'
                                             : 'Xem ảnh BCS gửi'}
                                         </span>
                                       </button>
                                       <div className="text-[10px] text-slate-700 space-y-0.5 font-mono">
                                         <div><b className="font-sans">1. EXIF:</b> {proxyCaptureTime || '—'}</div>
                                         <div><b className="font-sans">2. Gửi:</b> {rec?.checkinTime ? format24hDateTime(rec.checkinTime) : '—'}</div>
-                                        {(rec?.proxyLat ?? rec?.checkinLat) != null && (
-                                          <div className="text-emerald-800 font-sans font-bold">
-                                            📍 Đã gắn tọa độ GPS
+                                        {rec?.proxyPhotoMetadata?.validityLevel === 'suspicious' ? (
+                                          <div className="text-red-700 font-sans font-extrabold">
+                                            🚨 Nghi vấn EXIF/GPS
                                           </div>
-                                        )}
+                                        ) : rec?.proxyPhotoMetadata?.validityLevel === 'verified' ? (
+                                          <div className="text-emerald-800 font-sans font-bold">
+                                            ✅ EXIF & GPS khớp
+                                          </div>
+                                        ) : (rec?.proxyLat ?? rec?.checkinLat) != null ? (
+                                          <div className="text-amber-800 font-sans font-bold">
+                                            📍 Có GPS — Bấm đối chiếu EXIF
+                                          </div>
+                                        ) : null}
                                       </div>
                                     </div>
                                   ) : excusePhoto ? (

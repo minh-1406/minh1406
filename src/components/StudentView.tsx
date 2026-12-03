@@ -38,7 +38,7 @@ import {
   detectMockLocation,
   stampGpsWatermarkOnPhoto,
 } from '../utils/storage';
-import { Student, DayData, AttendanceStatus, SpecialCheckinRule } from '../types';
+import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
   syncAtomicAttendanceUpdate,
   syncSaveSingleStudentRecord,
@@ -53,6 +53,8 @@ import {
   verifyPhotoExifDateSafe,
   checkDuplicatePhotoInClass,
   getPhotoFingerprint,
+  extractFullPhotoMetadata,
+  evaluatePhotoValidity,
 } from '../utils/exifHelper';
 
 interface StudentViewProps {
@@ -116,12 +118,94 @@ export const StudentView: React.FC<StudentViewProps> = ({
   const [monitorPhotoPreview, setMonitorPhotoPreview] = useState<string>('');
   const [monitorPhotoCaptureTime, setMonitorPhotoCaptureTime] = useState<string>('');
   const [monitorPhotoSubmitTime, setMonitorPhotoSubmitTime] = useState<string>('');
+  const [monitorPhotoMeta, setMonitorPhotoMeta] = useState<PhotoExifMetadata | null>(null);
   const [monitorStatus, setMonitorStatus] = useState<{ type: 'wait' | 'ok' | 'err'; msg: string }>({
     type: 'wait',
     msg: 'Chưa chọn học sinh điểm danh hộ.',
   });
   const [isSubmittingMonitor, setIsSubmittingMonitor] = useState<boolean>(false);
+  const [liveNowTime, setLiveNowTime] = useState<string>(() => localTimeKey());
   const monitorPhotoInputRef = useRef<HTMLInputElement>(null);
+
+  // Tự động cập nhật đồng hồ mỗi 15 giây để khóa giao diện điểm danh hộ ngay khi hết giờ
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLiveNowTime(localTimeKey());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const checkMonitorAttendanceWindow = (
+    lop: string,
+    overrideNowTime?: string
+  ): {
+    allowed: boolean;
+    isLateWindow: boolean;
+    reason?: string;
+    shortReason?: string;
+    startTime?: string;
+    endTime?: string;
+    lateEndTime?: string;
+  } => {
+    const cfg = lop ? getClassConfig(lop) : null;
+    if (!cfg || cfg.lat === 0) {
+      return {
+        allowed: false,
+        isLateWindow: false,
+        reason: 'Lớp này chưa được giáo viên cấu hình vị trí GPS. Không thể điểm danh hộ!',
+        shortReason: 'Lớp chưa cấu hình GPS điểm danh',
+      };
+    }
+
+    const today = localDateKey();
+    const freshDay = getDayData(lop, today);
+    if (freshDay.status === 'closed') {
+      return {
+        allowed: false,
+        isLateWindow: false,
+        reason: 'Giáo viên đã đóng / khóa sổ điểm danh hôm nay. Ban Cán Sự không thể tiếp tục điểm danh hộ!',
+        shortReason: 'Giáo viên đã đóng sổ điểm danh',
+        startTime: cfg.startTime,
+        endTime: cfg.endTime,
+        lateEndTime: addMinutesToTime(cfg.endTime, 10),
+      };
+    }
+
+    const nowTime = overrideNowTime || localTimeKey();
+    const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+
+    if (nowTime < cfg.startTime) {
+      return {
+        allowed: false,
+        isLateWindow: false,
+        reason: `Chưa đến giờ điểm danh hôm nay (bắt đầu lúc ${cfg.startTime}). Ban Cán Sự chưa thể điểm danh hộ!`,
+        shortReason: `Chưa đến giờ điểm danh (Mở lúc ${cfg.startTime})`,
+        startTime: cfg.startTime,
+        endTime: cfg.endTime,
+        lateEndTime,
+      };
+    }
+
+    if (nowTime > lateEndTime) {
+      return {
+        allowed: false,
+        isLateWindow: false,
+        reason: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}, hạn cuối đi muộn +10 phút: ${lateEndTime}). Hệ thống đã khóa quyền điểm danh hộ của Ban Cán Sự!`,
+        shortReason: `Đã hết giờ điểm danh (Khóa từ sau ${lateEndTime})`,
+        startTime: cfg.startTime,
+        endTime: cfg.endTime,
+        lateEndTime,
+      };
+    }
+
+    return {
+      allowed: true,
+      isLateWindow: nowTime > cfg.endTime,
+      startTime: cfg.startTime,
+      endTime: cfg.endTime,
+      lateEndTime,
+    };
+  };
 
   const rosterForMonitor = selectedLop ? getRoster(selectedLop) : [];
   const currentStudentRecord = rosterForMonitor.find(s => s.id.toLowerCase() === studentId.trim().toLowerCase());
@@ -130,30 +214,50 @@ export const StudentView: React.FC<StudentViewProps> = ({
   const handleMonitorPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setMonitorStatus({ type: 'wait', msg: 'Đang phân tích thời gian chụp ảnh (EXIF Metadata)...' });
+
+    const winCheck = checkMonitorAttendanceWindow(selectedLop);
+    if (!winCheck.allowed) {
+      setMonitorStatus({ type: 'err', msg: winCheck.reason || 'Đã hết giờ điểm danh!' });
+      if (monitorPhotoInputRef.current) monitorPhotoInputRef.current.value = '';
+      return;
+    }
+
+    setMonitorStatus({ type: 'wait', msg: 'Đang trích xuất đầy đủ thông tin EXIF ảnh (Thời gian, GPS ảnh, thiết bị chụp)...' });
 
     try {
-      const exifCheck = await verifyPhotoExifDate(file);
+      const [exifCheck, fullMeta] = await Promise.all([
+        verifyPhotoExifDate(file),
+        extractFullPhotoMetadata(file),
+      ]);
       if (!exifCheck.isValid) {
         setMonitorStatus({ type: 'err', msg: exifCheck.errorMsg || 'Ảnh không hợp lệ!' });
         setMonitorPhotoFile(null);
         setMonitorPhotoPreview('');
         setMonitorPhotoCaptureTime('');
         setMonitorPhotoSubmitTime('');
+        setMonitorPhotoMeta(null);
         return;
       }
 
       const compressed = await fileToCompressedDataURL(file);
-      const capTime = exifCheck.captureDateTime || format24hDateTime(file.lastModified);
+      const capTime = fullMeta.dateTimeOriginal || exifCheck.captureDateTime || format24hDateTime(file.lastModified);
       const subTime = format24hDateTime(Date.now());
 
       setMonitorPhotoFile(file);
       setMonitorPhotoPreview(compressed);
       setMonitorPhotoCaptureTime(capTime);
       setMonitorPhotoSubmitTime(subTime);
+      setMonitorPhotoMeta(fullMeta);
+
+      const gpsNote =
+        fullMeta.exifLat != null && fullMeta.exifLng != null
+          ? ` • Có GPS nhúng trong ảnh (${fullMeta.exifLat.toFixed(5)}, ${fullMeta.exifLng.toFixed(5)})`
+          : ' • Chưa có GPS trong EXIF ảnh (sẽ đối chiếu GPS máy BCS lúc gửi)';
+      const camNote = [fullMeta.cameraMake, fullMeta.cameraModel].filter(Boolean).join(' ');
+
       setMonitorStatus({
         type: 'ok',
-        msg: `Ảnh hợp lệ! 1. Giờ chụp: ${capTime} | 2. Giờ gửi hệ thống: ${subTime}`
+        msg: `Đã trích xuất thông tin ảnh! Giờ chụp: ${capTime}${camNote ? ` • Máy: ${camNote}` : ''}${gpsNote}`,
       });
     } catch (err: any) {
       setMonitorStatus({ type: 'err', msg: `Lỗi đọc EXIF ảnh: ${err?.message || err}` });
@@ -164,6 +268,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   const handleSubmitMonitorAttendance = async () => {
     if (!selectedLop || !studentId) return;
+
+    // Kiểm tra khung giờ & trạng thái khóa sổ ngay trước khi thao tác
+    const preWinCheck = checkMonitorAttendanceWindow(selectedLop);
+    if (!preWinCheck.allowed) {
+      setMonitorStatus({ type: 'err', msg: preWinCheck.reason || 'Đã hết giờ điểm danh, không thể điểm danh hộ!' });
+      return;
+    }
+
     if (!selectedProxyStudentId) {
       setMonitorStatus({ type: 'err', msg: 'Vui lòng chọn 1 học sinh cần điểm danh hộ trong danh sách.' });
       return;
@@ -213,6 +325,17 @@ export const StudentView: React.FC<StudentViewProps> = ({
             setMonitorStatus({
               type: 'err',
               msg: `BCS đang ở cách vị trí lớp ${Math.round(distance)}m, nằm ngoài phạm vi cho phép (${cfg.radius}m). Điểm danh hộ bị từ chối!`,
+            });
+            setIsSubmittingMonitor(false);
+            return;
+          }
+
+          // Kiểm tra lại khung giờ & khóa sổ sau khi lấy xong GPS (tránh gửi vượt quá phút khóa)
+          const postWinCheck = checkMonitorAttendanceWindow(selectedLop);
+          if (!postWinCheck.allowed) {
+            setMonitorStatus({
+              type: 'err',
+              msg: postWinCheck.reason || 'Đã hết giờ điểm danh hôm nay. Ban Cán Sự không thể tiếp tục điểm danh hộ!',
             });
             setIsSubmittingMonitor(false);
             return;
@@ -272,9 +395,24 @@ export const StudentView: React.FC<StudentViewProps> = ({
           }
 
           const submitNow = Date.now();
-          const capTime = monitorPhotoCaptureTime || format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
+          const baseMeta = monitorPhotoMeta || (await extractFullPhotoMetadata(monitorPhotoFile));
+          const capTime =
+            monitorPhotoCaptureTime ||
+            baseMeta.dateTimeOriginal ||
+            format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
           const accuracy = Math.round(pos.coords.accuracy || 0);
           const rawPhotoFp = getPhotoFingerprint(monitorPhotoPreview);
+
+          // Đối chiếu chéo toàn bộ thông tin EXIF ảnh (thời gian, GPS trong ảnh, thiết bị, phần mềm) với GPS BCS & lớp
+          const auditedPhotoMeta = evaluatePhotoValidity(baseMeta, {
+            submitTimeMs: submitNow,
+            deviceLat: lat,
+            deviceLng: lng,
+            deviceDistance: Math.round(distance),
+            classLat: cfg.lat,
+            classLng: cfg.lng,
+            classRadius: cfg.radius,
+          });
 
           // Đóng dấu tọa độ GPS + thời gian lên ảnh điểm danh hộ để xuất kèm định vị
           const stampedProxyPhoto = await stampGpsWatermarkOnPhoto(monitorPhotoPreview, {
@@ -285,6 +423,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
             lop: selectedLop,
             timeText: format24hDateTime(submitNow),
           });
+
+          const auditTag =
+            auditedPhotoMeta.validityLevel === 'suspicious'
+              ? ' ⚠️ NGHI VẤN EXIF/GPS ẢNH'
+              : auditedPhotoMeta.validityLevel === 'verified'
+              ? ' ✓ EXIF & GPS khớp'
+              : ' • Cần GVCN đối chiếu EXIF';
 
           const proxyRecord = {
             name: targetStudent?.name || selectedProxyStudentId,
@@ -302,13 +447,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
             proxyClassLng: cfg.lng,
             proxyClassRadius: cfg.radius,
             proxyPhotoRawFingerprint: rawPhotoFp,
+            proxyPhotoMetadata: auditedPhotoMeta,
             proxyPhoto: stampedProxyPhoto,
             proxyPhotoCaptureTime: capTime,
             excusePhoto: stampedProxyPhoto,
             excusePhotoCaptureTime: capTime,
             excuseSubmittedAt: submitNow,
             lastUpdatedByTeacherAt: submitNow,
-            lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m, Chờ GVCN duyệt)`,
+            lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m${auditTag}, Chờ GVCN duyệt)`,
           };
 
           const txRes = await syncAtomicAttendanceUpdate({
@@ -330,13 +476,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
           setMonitorStatus({
             type: 'ok',
-            msg: `Đã gửi điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId}) kèm ảnh & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m)! Vui lòng chờ GVCN duyệt.`
+            msg: `Đã gửi điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId}) kèm đầy đủ thông tin EXIF & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m)! Vui lòng chờ GVCN duyệt.`
           });
 
           setMonitorPhotoFile(null);
           setMonitorPhotoPreview('');
           setMonitorPhotoCaptureTime('');
           setMonitorPhotoSubmitTime('');
+          setMonitorPhotoMeta(null);
           setSelectedProxyStudentId('');
         } catch (err: any) {
           setMonitorStatus({ type: 'err', msg: `Lỗi khi lưu: ${err?.message || err}` });
@@ -1584,23 +1731,50 @@ export const StudentView: React.FC<StudentViewProps> = ({
       </div>
 
       {/* Ban Can Su Proxy Attendance Card (1 Ảnh = 1 Bạn) */}
-      {isCurrentStudentMonitor && selectedLop && studentId.trim() && (
-        <div className="bg-[#FBFAF5] border-[2px] border-[#3E7C6B] rounded-2xl p-5 sm:p-6 shadow-md space-y-4">
+      {isCurrentStudentMonitor && selectedLop && studentId.trim() && (() => {
+        const monitorWindow = checkMonitorAttendanceWindow(selectedLop, liveNowTime);
+        const isMonitorLocked = !monitorWindow.allowed;
+
+        return (
+        <div className={`bg-[#FBFAF5] border-[2px] rounded-2xl p-5 sm:p-6 shadow-md space-y-4 ${
+          isMonitorLocked ? 'border-red-300' : 'border-[#3E7C6B]'
+        }`}>
           <div className="flex items-center gap-2.5 pb-3 border-b border-[#D7DCCB]">
-            <div className="w-9 h-9 rounded-xl bg-[#3E7C6B]/20 text-[#245346] flex items-center justify-center font-bold text-lg">
-              ⭐
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-lg ${
+              isMonitorLocked ? 'bg-red-100 text-red-700' : 'bg-[#3E7C6B]/20 text-[#245346]'
+            }`}>
+              {isMonitorLocked ? '🔒' : '⭐'}
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-[#1B241F]">
                 Cổng Điểm Danh Ban Cán Sự (1 Ảnh minh chứng = 1 Học sinh)
               </h3>
               <p className="text-[11px] text-[#5B6A61]">
-                Quy định hệ thống: Mỗi lượt điểm danh hộ yêu cầu 1 ảnh minh chứng thực tế riêng cho 1 học sinh.
+                Quy định hệ thống: Mỗi lượt điểm danh hộ yêu cầu 1 ảnh minh chứng thực tế riêng cho 1 học sinh và chỉ thực hiện trong khung giờ mở điểm danh.
               </p>
             </div>
           </div>
 
-          <div className="space-y-4">
+          {isMonitorLocked ? (
+            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-xs flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-extrabold text-red-950">
+                  Cổng điểm danh hộ của Ban Cán Sự đang KHÓA
+                </div>
+                <p className="leading-relaxed font-medium">{monitorWindow.reason}</p>
+              </div>
+            </div>
+          ) : monitorWindow.isLateWindow ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                Đang trong khung <b>điểm danh muộn (+10 phút)</b>: từ <b>{monitorWindow.endTime}</b> đến <b>{monitorWindow.lateEndTime}</b>. Quá <b>{monitorWindow.lateEndTime}</b> hệ thống sẽ tự động khóa hoàn toàn cổng điểm danh hộ.
+              </span>
+            </div>
+          ) : null}
+
+          <div className={`space-y-4 ${isMonitorLocked ? 'opacity-60 pointer-events-none select-none' : ''}`}>
             {/* Bước 1: Chọn 1 học sinh */}
             <div>
               <label className="block text-xs font-bold text-[#1B241F] mb-1.5 uppercase tracking-wider">
@@ -1609,7 +1783,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
               <select
                 value={selectedProxyStudentId}
                 onChange={(e) => setSelectedProxyStudentId(e.target.value)}
-                className="w-full bg-white border-2 border-[#D7DCCB] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#1B241F] focus:outline-none focus:border-[#3E7C6B]"
+                disabled={isMonitorLocked}
+                className="w-full bg-white border-2 border-[#D7DCCB] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#1B241F] focus:outline-none focus:border-[#3E7C6B] disabled:bg-slate-100 disabled:cursor-not-allowed"
               >
                 <option value="">-- Bấm vào đây để chọn 1 học sinh --</option>
                 {rosterForMonitor.map((s) => {
@@ -1649,8 +1824,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
               <div className="flex items-center gap-3">
                 <button
                   type="button"
+                  disabled={isMonitorLocked}
                   onClick={() => monitorPhotoInputRef.current?.click()}
-                  className="px-4 py-2.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+                  className="px-4 py-2.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs inline-flex items-center gap-1.5 disabled:bg-gray-400 disabled:cursor-not-allowed"
                 >
                   <Upload className="w-4 h-4" />
                   <span>Chụp / Tải Ảnh Minh Chứng</span>
@@ -1661,6 +1837,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                   onChange={handleMonitorPhotoUpload}
                   accept="image/*"
                   capture="environment"
+                  disabled={isMonitorLocked}
                   className="hidden"
                 />
                 {monitorPhotoFile && (
@@ -1679,15 +1856,56 @@ export const StudentView: React.FC<StudentViewProps> = ({
                     <div className="space-y-2 text-xs font-mono flex-1">
                       <div className="font-bold text-[#1B241F] text-xs font-sans flex items-center gap-1.5">
                         <Clock className="w-4 h-4 text-[#3E7C6B]" />
-                        <span>Trích xuất mốc thời gian ảnh điểm danh hộ:</span>
+                        <span>Thông tin trích xuất tự động từ tệp ảnh (EXIF):</span>
                       </div>
-                      <div className="bg-[#E1EEE8]/80 text-[#245346] border border-[#3E7C6B]/30 p-2 rounded-lg">
-                        <span className="font-bold font-sans text-[11px] block text-[#1F3B32]">1. Giờ chụp ảnh (EXIF 24h):</span>
-                        <span className="text-xs font-mono font-extrabold">{monitorPhotoCaptureTime || format24hDateTime(monitorPhotoFile?.lastModified)}</span>
-                      </div>
-                      <div className="bg-[#EEF1E7] text-[#1B241F] border border-[#D7DCCB] p-2 rounded-lg">
-                        <span className="font-bold font-sans text-[11px] block text-[#5B6A61]">2. Giờ gửi hệ thống (24h):</span>
-                        <span className="text-xs font-mono font-semibold text-amber-700 italic">⏳ Tự động xác nhận khi bấm "Gửi điểm danh hộ"</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <div className="bg-[#E1EEE8]/80 text-[#245346] border border-[#3E7C6B]/30 p-2 rounded-lg">
+                          <span className="font-bold font-sans text-[10px] block text-[#1F3B32]">1. Giờ chụp ảnh (EXIF gốc):</span>
+                          <span className="text-[11px] font-mono font-extrabold">
+                            {monitorPhotoMeta?.dateTimeOriginal || monitorPhotoCaptureTime || format24hDateTime(monitorPhotoFile?.lastModified)}
+                          </span>
+                          {!monitorPhotoMeta?.hasExif && (
+                            <span className="block font-sans text-[10px] text-amber-800 mt-0.5">
+                              (Không có EXIF gốc — lấy theo giờ tệp)
+                            </span>
+                          )}
+                        </div>
+                        <div className="bg-[#EEF1E7] text-[#1B241F] border border-[#D7DCCB] p-2 rounded-lg">
+                          <span className="font-bold font-sans text-[10px] block text-[#5B6A61]">2. Vị trí GPS nhúng trong ảnh:</span>
+                          {monitorPhotoMeta?.exifLat != null && monitorPhotoMeta?.exifLng != null ? (
+                            <span className="text-[11px] font-mono font-extrabold text-emerald-800">
+                              📍 {monitorPhotoMeta.exifLat.toFixed(5)}, {monitorPhotoMeta.exifLng.toFixed(5)}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-sans font-semibold text-amber-800">
+                              Chưa có GPS trong EXIF (sẽ gắn GPS máy BCS lúc gửi)
+                            </span>
+                          )}
+                        </div>
+                        <div className="bg-[#EEF1E7] text-[#1B241F] border border-[#D7DCCB] p-2 rounded-lg">
+                          <span className="font-bold font-sans text-[10px] block text-[#5B6A61]">3. Thiết bị & Phần mềm chụp:</span>
+                          <span className="text-[11px] font-sans font-bold text-[#1B241F] block truncate">
+                            {[monitorPhotoMeta?.cameraMake, monitorPhotoMeta?.cameraModel].filter(Boolean).join(' ') || 'Không rõ thiết bị (thiếu EXIF)'}
+                          </span>
+                          {monitorPhotoMeta?.software && (
+                            <span className={`text-[10px] font-sans block truncate ${monitorPhotoMeta.isEditedSoftware ? 'text-red-700 font-bold' : 'text-[#5B6A61]'}`}>
+                              {monitorPhotoMeta.isEditedSoftware ? '⚠️ Phần mềm chỉnh sửa: ' : 'HĐH/PM: '}
+                              {monitorPhotoMeta.software}
+                            </span>
+                          )}
+                        </div>
+                        <div className="bg-[#EEF1E7] text-[#1B241F] border border-[#D7DCCB] p-2 rounded-lg">
+                          <span className="font-bold font-sans text-[10px] block text-[#5B6A61]">4. Thông số tệp ảnh gốc:</span>
+                          <span className="text-[11px] font-mono font-bold text-[#1B241F] block">
+                            {monitorPhotoMeta?.imageWidth && monitorPhotoMeta?.imageHeight
+                              ? `${monitorPhotoMeta.imageWidth}×${monitorPhotoMeta.imageHeight} px`
+                              : '—'}
+                            {monitorPhotoMeta?.fileSizeKB ? ` • ${monitorPhotoMeta.fileSizeKB} KB` : ''}
+                          </span>
+                          <span className="text-[10px] font-sans text-amber-700 italic">
+                            ⏳ Giờ gửi & đối chiếu GPS xác nhận khi bấm Gửi
+                          </span>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -1696,6 +1914,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                           setMonitorPhotoPreview('');
                           setMonitorPhotoCaptureTime('');
                           setMonitorPhotoSubmitTime('');
+                          setMonitorPhotoMeta(null);
                           setMonitorStatus({ type: 'wait', msg: 'Đã xóa ảnh minh chứng. Vui lòng chọn ảnh mới.' });
                         }}
                         className="mt-1 px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-300 rounded-xl text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 font-sans"
@@ -1722,12 +1941,16 @@ export const StudentView: React.FC<StudentViewProps> = ({
             <button
               type="button"
               onClick={handleSubmitMonitorAttendance}
-              disabled={isSubmittingMonitor || !selectedProxyStudentId || !monitorPhotoPreview}
-              className="w-full py-3 bg-[#1F3B32] hover:bg-[#274A3E] text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              disabled={isMonitorLocked || isSubmittingMonitor || !selectedProxyStudentId || !monitorPhotoPreview}
+              className={`w-full py-3 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${
+                isMonitorLocked ? 'bg-gray-500' : 'bg-[#1F3B32] hover:bg-[#274A3E]'
+              }`}
             >
-              <CheckCircle2 className="w-4 h-4" />
+              {isMonitorLocked ? <Lock className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
               <span>
-                {isSubmittingMonitor
+                {isMonitorLocked
+                  ? monitorWindow.shortReason || 'Đã hết giờ điểm danh — Không thể điểm danh hộ'
+                  : isSubmittingMonitor
                   ? 'Đang gửi...'
                   : selectedProxyStudentId
                   ? `Gửi điểm danh hộ kèm ảnh cho ${rosterForMonitor.find(s => s.id === selectedProxyStudentId)?.name || 'học sinh đã chọn'}`
@@ -1736,7 +1959,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Card 4: Lịch sử & Kết quả duyệt đơn */}
       {selectedLop && studentId.trim() && (
