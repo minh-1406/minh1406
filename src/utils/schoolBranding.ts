@@ -1,10 +1,19 @@
 /**
  * Dynamic per-school home screen branding (favicon, iOS apple-touch-icon, Web App Manifest).
  * Points <link rel="manifest"> and <link rel="apple-touch-icon"> to real HTTPS server endpoints
- * (/api/school-manifest.webmanifest and /api/school-icon/:schoolId/:variant.png) so BOTH
+ * (/school-manifest.webmanifest and /api/school-icon/:schoolId/:variant.png) so BOTH
  * Android Chrome WebAPK and iOS Safari 16/17/18 preserve the exact school launch path (/s/<schoolId>)
  * and the school's custom PNG logo when added to the Home Screen.
  */
+
+interface InitialSchoolBrandingGlobal {
+  schoolId?: string;
+  displayName?: string;
+  hasCustomLogo?: boolean;
+  logoUrl?: string;
+  logoHash?: string;
+  version?: string;
+}
 
 let lastAppliedSignature = '';
 
@@ -41,18 +50,37 @@ function upsertHeadLink(rel: string, href: string, extraAttrs?: Record<string, s
     link.rel = rel;
     document.head.appendChild(link);
   }
-  link.href = href;
+  if (link.getAttribute('href') !== href) {
+    link.href = href;
+  }
   if (extraAttrs) {
     Object.entries(extraAttrs).forEach(([k, v]) => {
-      link!.setAttribute(k, v);
+      if (link!.getAttribute(k) !== v) {
+        link!.setAttribute(k, v);
+      }
     });
   }
 }
 
-function replaceManifestLink(href: string) {
+function upsertManifestLink(href: string) {
   if (typeof document === 'undefined') return;
   const existing = document.querySelectorAll<HTMLLinkElement>('link[rel="manifest"]');
-  existing.forEach((node) => node.remove());
+  if (existing.length === 1) {
+    const currentHref = existing[0].getAttribute('href') || '';
+    if (currentHref !== href) {
+      existing[0].href = href;
+    }
+    return;
+  }
+  existing.forEach((node, idx) => {
+    if (idx > 0) node.remove();
+  });
+  if (existing.length === 1) {
+    if ((existing[0].getAttribute('href') || '') !== href) {
+      existing[0].href = href;
+    }
+    return;
+  }
   const link = document.createElement('link');
   link.rel = 'manifest';
   link.href = href;
@@ -67,7 +95,9 @@ function upsertMetaTag(attrName: 'name' | 'property', key: string, content: stri
     meta.setAttribute(attrName, key);
     document.head.appendChild(meta);
   }
-  meta.content = content;
+  if (meta.content !== content) {
+    meta.content = content;
+  }
 }
 
 export async function applySchoolBrandingToDocument(params: {
@@ -79,7 +109,8 @@ export async function applySchoolBrandingToDocument(params: {
 
   const { schoolId, schoolName, schoolLogo } = params;
   const hasSchool = Boolean(schoolId && schoolId !== 'default');
-  const hasCustomLogo = Boolean(schoolLogo && schoolLogo.trim());
+  const trimmedLogo = (schoolLogo || '').trim();
+  const hasCustomLogo = Boolean(trimmedLogo);
   const displaySchoolName =
     schoolName && schoolName !== 'DEFAULT' ? schoolName : schoolId.replace(/_/g, ' ').toUpperCase();
   const fullTitle = hasSchool ? `Điểm Danh GPS — ${displaySchoolName}` : 'Điểm Danh GPS';
@@ -89,10 +120,41 @@ export async function applySchoolBrandingToDocument(params: {
   const roleParam = currentParams.get('role')?.trim().toLowerCase() || '';
   const lopParam = currentParams.get('lop')?.trim() || '';
 
-  const versionTag = quickHash(
-    `${schoolId}|${displaySchoolName}|${hasCustomLogo ? schoolLogo.length + ':' + schoolLogo.slice(0, 64) : 'system-default'}`
-  );
-  const signature = `${schoolId}|${displaySchoolName}|${versionTag}|${roleParam}|${lopParam}`;
+  const serverBranding = (
+    window as unknown as { __INITIAL_SCHOOL_BRANDING__?: InitialSchoolBrandingGlobal }
+  ).__INITIAL_SCHOOL_BRANDING__;
+
+  const incomingLogoHash = hasCustomLogo
+    ? trimmedLogo.startsWith('/api/school-icon/')
+      ? serverBranding?.logoHash || ''
+      : quickHash(trimmedLogo)
+    : '';
+
+  const ssrMatchesActiveSchool =
+    hasSchool &&
+    serverBranding?.schoolId === schoolId &&
+    Boolean(serverBranding.version && serverBranding.version !== 'fallback');
+
+  // When SSR already injected this school's custom logo & manifest, NEVER clobber or tear down
+  // the <head> icon/manifest tags during hydration or Firestore sync unless the logo actually changed!
+  const ssrLogoStillValid =
+    Boolean(ssrMatchesActiveSchool) &&
+    Boolean(serverBranding?.hasCustomLogo) &&
+    (!hasCustomLogo ||
+      trimmedLogo === serverBranding?.logoUrl ||
+      (Boolean(incomingLogoHash) && incomingLogoHash === serverBranding?.logoHash));
+
+  const versionTag = ssrLogoStillValid
+    ? serverBranding!.version!
+    : quickHash(
+        `${schoolId}|${displaySchoolName}|${
+          hasCustomLogo ? trimmedLogo.length + ':' + trimmedLogo.slice(0, 64) : 'system-default'
+        }`
+      );
+
+  const signature = `${schoolId}|${displaySchoolName}|${versionTag}|${roleParam}|${lopParam}|${
+    ssrLogoStillValid ? 'ssr' : 'dyn'
+  }`;
   if (signature === lastAppliedSignature) return;
   lastAppliedSignature = signature;
 
@@ -101,6 +163,11 @@ export async function applySchoolBrandingToDocument(params: {
   upsertMetaTag('name', 'apple-mobile-web-app-title', shortName);
   upsertMetaTag('name', 'application-name', shortName);
   upsertMetaTag('property', 'og:title', fullTitle);
+
+  if (ssrLogoStillValid) {
+    // SSR HTML already placed exact /api/school-icon/... and /school-manifest.webmanifest tags
+    return;
+  }
 
   // 2. Point icons and Web App Manifest to genuine HTTPS root endpoints
   if (hasSchool) {
@@ -130,11 +197,11 @@ export async function applySchoolBrandingToDocument(params: {
     }
     manifestParams.set('v', versionTag);
 
-    replaceManifestLink(`/manifest.webmanifest?${manifestParams.toString()}`);
+    upsertManifestLink(`/school-manifest.webmanifest?${manifestParams.toString()}`);
   } else {
     upsertHeadLink('icon', '/pwa-192x192.png', { type: 'image/png', sizes: '192x192' });
     upsertHeadLink('apple-touch-icon', '/apple-touch-icon.png', { sizes: '180x180' });
-    replaceManifestLink('/manifest.webmanifest');
+    upsertManifestLink('/manifest.webmanifest');
   }
 }
 

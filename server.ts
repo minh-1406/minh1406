@@ -23,12 +23,13 @@ interface SchoolBrandingMeta {
   schoolId: string;
   displayName: string;
   logoDataUrl: string;
+  logoHash: string;
   version: string;
   fetchedAt: number;
 }
 
 const VALID_ROLES = new Set(['student', 'teacher', 'admin', 'union']);
-const META_CACHE_TTL_MS = 30_000;
+const META_CACHE_TTL_MS = 15_000;
 const schoolMetaCache = new Map<string, SchoolBrandingMeta>();
 const renderedIconCache = new Map<string, Buffer>();
 
@@ -68,6 +69,15 @@ function escapeHtmlAttr(str: string): string {
     .replace(/'/g, '&#39;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function quickHash(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
 }
 
 function buildShortSchoolName(schoolName: string): string {
@@ -141,6 +151,7 @@ async function fetchSchoolBrandingMeta(rawSchoolId: string): Promise<SchoolBrand
       schoolId,
       displayName: fallbackName,
       logoDataUrl: '',
+      logoHash: '',
       version: 'default',
       fetchedAt: Date.now(),
     };
@@ -160,7 +171,7 @@ async function fetchSchoolBrandingMeta(rawSchoolId: string): Promise<SchoolBrand
     )}/settings?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 6000);
     const resp = await fetch(endpoint, { signal: controller.signal });
     clearTimeout(timer);
 
@@ -174,6 +185,7 @@ async function fetchSchoolBrandingMeta(rawSchoolId: string): Promise<SchoolBrand
       const displayName =
         (json?.fields?.schoolDisplayName?.stringValue || '').trim() || fallbackName;
       const logoDataUrl = (json?.fields?.schoolLogo?.stringValue || '').trim();
+      const logoHash = logoDataUrl ? quickHash(logoDataUrl) : '';
       const version = crypto
         .createHash('sha1')
         .update(`${schoolId}|${displayName}|${logoDataUrl.length}|${logoDataUrl.slice(0, 128)}`)
@@ -184,25 +196,28 @@ async function fetchSchoolBrandingMeta(rawSchoolId: string): Promise<SchoolBrand
         schoolId,
         displayName,
         logoDataUrl,
+        logoHash,
         version,
         fetchedAt: Date.now(),
       };
       schoolMetaCache.set(schoolId, meta);
       return meta;
+    } else if (resp.status !== 404) {
+      console.warn(`[server] Firestore branding lookup returned HTTP ${resp.status} for ${schoolId}`);
     }
   } catch (err) {
-    console.warn(`[server] Firestore branding lookup skipped for ${schoolId}:`, err);
+    console.warn(`[server] Firestore branding lookup failed for ${schoolId}:`, err);
   }
 
-  const fallbackMeta: SchoolBrandingMeta = {
+  // Never cache failed or empty fallback lookups so temporary errors recover immediately
+  return {
     schoolId,
     displayName: fallbackName,
     logoDataUrl: '',
+    logoHash: '',
     version: 'fallback',
     fetchedAt: Date.now(),
   };
-  schoolMetaCache.set(schoolId, fallbackMeta);
-  return fallbackMeta;
 }
 
 function getDefaultIconPath(variant: string): string {
@@ -387,9 +402,10 @@ function injectSchoolMetaIntoHtml(
   if (lop) manifestParams.set('lop', lop);
   if (meta.version) manifestParams.set('v', meta.version);
 
-  // Serve manifest at root /manifest.webmanifest?... so its directory matches scope="/" on every mobile browser
-  const manifestHref = `/manifest.webmanifest?${manifestParams.toString()}`;
-  const vQs = meta.version ? `?v=${encodeURIComponent(meta.version)}` : '';
+  // Serve dynamic per-school manifest at /school-manifest.webmanifest so it NEVER collides
+  // with VitePWA's precached static /manifest.webmanifest while keeping root directory scope="/"
+  const manifestHref = `/school-manifest.webmanifest?${manifestParams.toString()}`;
+  const vQs = meta.version && meta.version !== 'fallback' ? `?v=${encodeURIComponent(meta.version)}` : '';
   const appleIconHref = hasCustomLogo
     ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/180.png${vQs}`
     : '/apple-touch-icon.png';
@@ -405,6 +421,7 @@ function injectSchoolMetaIntoHtml(
     displayName: meta.displayName,
     hasCustomLogo,
     logoUrl: hasCustomLogo ? favIconHref : '',
+    logoHash: meta.logoHash || '',
     version: meta.version,
   };
 
@@ -429,19 +446,15 @@ function injectSchoolMetaIntoHtml(
     /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
     `<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`
   );
-  out = out.replace(
-    /<link\s+rel="icon"[^>]*>/i,
-    `<link rel="icon" type="image/png" sizes="192x192" href="${escapeHtmlAttr(favIconHref)}" />`
-  );
-  out = out.replace(
-    /<link\s+rel="apple-touch-icon"[^>]*>/i,
-    `<link rel="apple-touch-icon" sizes="180x180" href="${escapeHtmlAttr(appleIconHref)}" />`
-  );
 
-  // Strip any static /manifest.webmanifest link injected by VitePWA and replace with per-school manifest
+  // Strip all existing icon/manifest tags cleanly before injecting school-specific ones
+  out = out.replace(/<link\s+rel="(?:shortcut\s+)?icon"[^>]*>/gi, '');
+  out = out.replace(/<link\s+rel="apple-touch-icon(?:-precomposed)?"[^>]*>/gi, '');
   out = out.replace(/<link\s+rel="manifest"[^>]*>/gi, '');
 
   const injectedHeadSnippet = [
+    `<link rel="icon" type="image/png" sizes="192x192" href="${escapeHtmlAttr(favIconHref)}" />`,
+    `<link rel="apple-touch-icon" sizes="180x180" href="${escapeHtmlAttr(appleIconHref)}" />`,
     `<link rel="manifest" href="${escapeHtmlAttr(manifestHref)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
     `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`,
@@ -501,27 +514,31 @@ async function startServer() {
     const fallbackPath = getDefaultIconPath(variant);
     if (fs.existsSync(fallbackPath)) {
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      // Never cache fallback default icon under a school URL
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(fallbackPath);
       return;
     }
     res.status(404).end();
   });
 
-  // 3. Dynamic per-school Web App Manifest endpoint (real HTTPS manifest for Android Chrome & iOS Safari)
-  app.get('/api/school-manifest.webmanifest', async (req: Request, res: Response) => {
-    const rawSchool = String(req.query.school || '');
-    const rawRole = String(req.query.role || '').trim().toLowerCase();
-    const role = VALID_ROLES.has(rawRole) ? rawRole : '';
-    const lop = String(req.query.lop || '').trim().slice(0, 40);
+  // 3. Dynamic per-school Web App Manifest endpoint (never collides with SW precached manifest.webmanifest)
+  app.get(
+    ['/school-manifest.webmanifest', '/api/school-manifest.webmanifest'],
+    async (req: Request, res: Response) => {
+      const rawSchool = String(req.query.school || '');
+      const rawRole = String(req.query.role || '').trim().toLowerCase();
+      const role = VALID_ROLES.has(rawRole) ? rawRole : '';
+      const lop = String(req.query.lop || '').trim().slice(0, 40);
 
-    const meta = await fetchSchoolBrandingMeta(rawSchool || 'default');
-    const manifest = buildSchoolManifestJson(meta, role, lop);
+      const meta = await fetchSchoolBrandingMeta(rawSchool || 'default');
+      const manifest = buildSchoolManifestJson(meta, role, lop);
 
-    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    res.send(JSON.stringify(manifest));
-  });
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(JSON.stringify(manifest));
+    }
+  );
 
   // Also upgrade /manifest.webmanifest dynamically if requested from a school page (via query or Referer)
   app.get('/manifest.webmanifest', async (req: Request, res: Response, next) => {

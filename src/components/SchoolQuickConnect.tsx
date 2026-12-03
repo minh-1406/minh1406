@@ -12,6 +12,7 @@ import {
   getSchoolName,
   extractSchoolSlugFromInput,
   setActiveSchoolId,
+  buildSchoolUrl,
 } from '../utils/storage';
 import {
   probeSchoolInFirestore,
@@ -97,6 +98,20 @@ export const SchoolQuickConnect: React.FC<SchoolQuickConnectProps> = ({
       });
       if (onSchoolConnected) {
         onSchoolConnected(probe.resolvedSlug);
+      }
+
+      // Navigate cleanly to the school's SSR URL so iOS/Android receive the school's own manifest & icon
+      try {
+        const currentUrl = new URL(window.location.href);
+        const targetUrl = buildSchoolUrl(probe.resolvedSlug, {
+          role: currentUrl.searchParams.get('role') || undefined,
+          lop: currentUrl.searchParams.get('lop') || undefined,
+        });
+        if (window.location.href !== targetUrl) {
+          window.location.replace(targetUrl);
+        }
+      } catch {
+        // Ignore navigation errors
       }
     } catch {
       setFeedback({

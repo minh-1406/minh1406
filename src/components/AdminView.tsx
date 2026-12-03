@@ -131,7 +131,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [schoolBannerFeedback, setSchoolBannerFeedback] = useState<{
     type: 'success' | 'error';
     msg: string;
-  } | null>(null);
+  } | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('admin_school_flash');
+      if (raw) {
+        sessionStorage.removeItem('admin_school_flash');
+        return JSON.parse(raw);
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return null;
+  });
 
   // System Settings state (BGH)
   const [showSettings, setShowSettings] = useState<boolean>(false);
@@ -494,10 +505,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
             setDraftSchoolLogo('');
             setSchoolLogo(dataUrl);
             await syncSaveSchoolLogo(dataUrl, activeSchoolId);
-            setSchoolBannerFeedback({
-              type: 'success',
+            const feedbackObj = {
+              type: 'success' as const,
               msg: `Đã tải lên Logo riêng của "${currentSchoolDisplayName}" thành công! Mọi Mã QR, Link trường và biểu tượng thêm ra Màn hình chính điện thoại sẽ tự động dùng Logo này (tách biệt với Logo Hệ Thống).`,
-            });
+            };
+            try {
+              sessionStorage.setItem('admin_school_flash', JSON.stringify(feedbackObj));
+              const currentUrl = new URL(window.location.href);
+              const nextUrl = buildSchoolUrl(activeSchoolId, {
+                role: currentUrl.searchParams.get('role') || undefined,
+                lop: currentUrl.searchParams.get('lop') || undefined,
+              });
+              window.location.replace(nextUrl);
+              return;
+            } catch {
+              setSchoolBannerFeedback(feedbackObj);
+            }
           } else {
             setDraftSchoolLogo(dataUrl);
             setSchoolBannerFeedback({
@@ -538,14 +561,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleRemoveSchoolLogo = async () => {
     setCurrentSchoolLogo('');
     setDraftSchoolLogo('');
+    const feedbackObj = {
+      type: 'success' as const,
+      msg: 'Đã gỡ Logo riêng của trường — trường hiện tạm dùng lại Logo Hệ Thống mặc định.',
+    };
     if (activeSchoolId !== 'default') {
       setSchoolLogo('');
       await syncSaveSchoolLogo('', activeSchoolId);
+      try {
+        sessionStorage.setItem('admin_school_flash', JSON.stringify(feedbackObj));
+        const currentUrl = new URL(window.location.href);
+        const nextUrl = buildSchoolUrl(activeSchoolId, {
+          role: currentUrl.searchParams.get('role') || undefined,
+          lop: currentUrl.searchParams.get('lop') || undefined,
+        });
+        window.location.replace(nextUrl);
+        return;
+      } catch {
+        // Fall back to inline state feedback
+      }
     }
-    setSchoolBannerFeedback({
-      type: 'success',
-      msg: 'Đã gỡ Logo riêng của trường — trường hiện tạm dùng lại Logo Hệ Thống mặc định.',
-    });
+    setSchoolBannerFeedback(feedbackObj);
   };
 
   // Save School Name & switch to isolated school workspace (BGH)
@@ -589,9 +625,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       // 1. Update URL to path-based /s/<slug> so Home Screen icons always launch directly into this school
       localStorage.setItem(ACTIVE_SCHOOL_STORAGE_KEY, newSlug);
+      let nextUrl = buildSchoolUrl(newSlug);
       try {
         const currentUrl = new URL(window.location.href);
-        const nextUrl = buildSchoolUrl(newSlug, {
+        nextUrl = buildSchoolUrl(newSlug, {
           role: currentUrl.searchParams.get('role') || undefined,
           lop: currentUrl.searchParams.get('lop') || undefined,
         });
@@ -605,7 +642,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await syncSaveSchoolDisplayName(cleanName, newSlug);
 
       // 3. Only bind a custom logo if explicitly uploaded for this school
-      if (logoToBind && logoToBind.startsWith('data:image/')) {
+      const hasBoundCustomLogo = Boolean(logoToBind && logoToBind.startsWith('data:image/'));
+      if (hasBoundCustomLogo) {
         setSchoolLogo(logoToBind);
         await syncSaveSchoolLogo(logoToBind, newSlug);
       }
@@ -614,16 +652,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
       // 4. Sync data strictly from this school's isolated Firestore namespace (loads THIS school's own logo if any)
       await syncFromFirestore();
 
+      const successObj = {
+        type: 'success' as const,
+        msg: `Đã kích hoạt hồ sơ "${cleanName}" và xuất Link riêng bên dưới! Khi mở Link/Mã QR của trường này và thêm ra Màn hình chính điện thoại, thiết bị sẽ tự giữ nguyên đúng trường, đầy đủ chức năng và Logo riêng của trường.`,
+      };
+
+      if (isSwitchingToDifferentSchool || hasBoundCustomLogo) {
+        try {
+          sessionStorage.setItem('admin_school_flash', JSON.stringify(successObj));
+          window.location.replace(nextUrl);
+          return;
+        } catch {
+          // Fall back to inline UI update
+        }
+      }
+
       setActiveSchoolId(newSlug);
       setCurrentSchoolDisplayName(cleanName);
       setCurrentSchoolLogo(getDisplaySchoolLogo());
       setSchoolNameInput(cleanName);
       refreshData();
 
-      const successObj = {
-        type: 'success' as const,
-        msg: `Đã kích hoạt hồ sơ "${cleanName}" và xuất Link riêng bên dưới! Khi mở Link/Mã QR của trường này và thêm ra Màn hình chính điện thoại, thiết bị sẽ tự giữ nguyên đúng trường, đầy đủ chức năng và Logo riêng của trường.`,
-      };
       setSchoolBannerFeedback(successObj);
       setSettingsFeedback(successObj);
     } finally {

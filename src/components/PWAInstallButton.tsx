@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2 } from 'lucide-react';
+import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2, RefreshCw } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getShortSchoolHomeLabel } from '../utils/schoolBranding';
+import { getSchoolId } from '../utils/storage';
 import { UserRole } from '../types';
 import defaultLogoImg from '../assets/images/app-logo.jpg';
 
@@ -48,6 +49,23 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     typeof window !== 'undefined'
       ? `${window.location.pathname}${window.location.search}`
       : '/';
+
+  const ssrBranding =
+    typeof window !== 'undefined'
+      ? (
+          window as unknown as {
+            __INITIAL_SCHOOL_BRANDING__?: {
+              schoolId?: string;
+              hasCustomLogo?: boolean;
+            };
+          }
+        ).__INITIAL_SCHOOL_BRANDING__
+      : undefined;
+  const currentSchoolId = typeof window !== 'undefined' ? getSchoolId() : 'default';
+  const needsSsrRefreshForIcon =
+    hasCustomSchool &&
+    hasCustomSchoolLogo &&
+    (ssrBranding?.schoolId !== currentSchoolId || !ssrBranding?.hasCustomLogo);
 
   const handleNativeInstall = async () => {
     const accepted = await install();
@@ -144,6 +162,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </div>
             ) : (
               <>
+                {needsSsrRefreshForIcon && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="w-full py-2.5 px-4 bg-[#3E7C6B] hover:bg-[#316456] text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Tải lại trang để nạp Logo trường trước khi cài</span>
+                  </button>
+                )}
+
                 {isInstallable && (
                   <button
                     type="button"

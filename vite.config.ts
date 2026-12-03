@@ -59,11 +59,19 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,ico,png,jpg,svg,woff,woff2}'],
           runtimeCaching: [
             {
+              urlPattern: /^\/(?:school-manifest|manifest)\.webmanifest/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\//i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'school-pages-cache',
-                networkTimeoutSeconds: 4,
+                cacheName: 'school-pages-cache-v2',
+                networkTimeoutSeconds: 2,
                 expiration: {
                   maxEntries: 25,
                   maxAgeSeconds: 60 * 60 * 24 * 7,

@@ -141,6 +141,10 @@ export default function App() {
           role: url.searchParams.get('role') || undefined,
           lop: url.searchParams.get('lop') || undefined,
         });
+        if (!url.searchParams.get('school')) {
+          window.location.replace(nextUrl);
+          return;
+        }
         window.history.replaceState({}, '', nextUrl);
       }
     } catch {
