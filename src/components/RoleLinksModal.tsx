@@ -20,7 +20,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { UserRole } from '../types';
-import { getSchoolId, getSchoolName, getLopList, lopSlug } from '../utils/storage';
+import { getSchoolId, getSchoolName, getLopList, lopSlug, buildSchoolUrl } from '../utils/storage';
 
 interface RoleLinksModalProps {
   isOpen: boolean;
@@ -80,16 +80,10 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   const classes = getLopList();
 
   const buildRoleUrl = (targetRole: UserRole, lop?: string) => {
-    const baseUrl = window.location.origin + window.location.pathname;
-    const params = new URLSearchParams();
-    if (schoolId && schoolId !== 'default') {
-      params.set('school', schoolId);
-    }
-    params.set('role', targetRole);
-    if (lop && (targetRole === 'student' || targetRole === 'teacher')) {
-      params.set('lop', lop);
-    }
-    return `${baseUrl}?${params.toString()}`;
+    return buildSchoolUrl(schoolId, {
+      role: targetRole,
+      lop: lop && (targetRole === 'student' || targetRole === 'teacher') ? lop : undefined,
+    });
   };
 
   const roleConfigs: RoleConfigItem[] = useMemo(

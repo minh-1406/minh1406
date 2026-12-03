@@ -179,16 +179,46 @@ function persistActiveSchoolSlug(slug: string): void {
   }
 }
 
+export function buildSchoolUrl(
+  schoolId: string,
+  opts?: { role?: string; lop?: string }
+): string {
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const slug = toSchoolSlug(schoolId);
+  const pathPart = slug && slug !== 'default' ? `/s/${encodeURIComponent(slug)}` : '/';
+  const params = new URLSearchParams();
+  if (opts?.role) {
+    params.set('role', opts.role);
+  }
+  if (opts?.lop) {
+    params.set('lop', opts.lop);
+  }
+  const qs = params.toString();
+  return `${origin}${pathPart}${qs ? `?${qs}` : ''}`;
+}
+
 export function extractSchoolSlugFromInput(rawInput: string): string {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return '';
-  // If user pasted a full school link or query string containing school=...
+  // If user pasted a full school link (/s/<slug> or ?school=<slug>)
   try {
-    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('school=')) {
+    if (
+      /^https?:\/\//i.test(trimmed) ||
+      trimmed.includes('/s/') ||
+      trimmed.includes('school=')
+    ) {
       const normalizedUrl = /^https?:\/\//i.test(trimmed)
         ? trimmed
+        : trimmed.startsWith('/')
+        ? `https://placeholder.local${trimmed}`
         : `https://placeholder.local/${trimmed.startsWith('?') ? trimmed : '?' + trimmed}`;
       const parsed = new URL(normalizedUrl);
+      const pathMatch = parsed.pathname.match(/^\/s\/([^/]+)/i);
+      if (pathMatch && pathMatch[1]) {
+        const slugFromPath = toSchoolSlug(decodeURIComponent(pathMatch[1]));
+        if (slugFromPath) return slugFromPath;
+      }
       const schoolParam = parsed.searchParams.get('school');
       if (schoolParam && schoolParam.trim()) {
         return toSchoolSlug(schoolParam);
@@ -205,13 +235,11 @@ export function setActiveSchoolId(rawSlug: string): string {
   if (typeof window !== 'undefined') {
     persistActiveSchoolSlug(slug);
     try {
-      const url = new URL(window.location.href);
-      if (slug === 'default') {
-        url.searchParams.delete('school');
-      } else {
-        url.searchParams.set('school', slug);
-      }
-      window.history.replaceState({}, '', url.toString());
+      const current = new URL(window.location.href);
+      const role = current.searchParams.get('role') || undefined;
+      const lop = current.searchParams.get('lop') || undefined;
+      const nextUrl = buildSchoolUrl(slug, { role, lop });
+      window.history.replaceState({}, '', nextUrl);
     } catch {
       // Ignore URL update errors
     }
@@ -226,6 +254,22 @@ export function setActiveSchoolId(rawSlug: string): string {
 
 export function getSchoolId(): string {
   if (typeof window === 'undefined') return 'default';
+
+  // 1. Path-based /s/<schoolId> (never stripped by iOS Safari or Android launchers!)
+  const pathMatch = window.location.pathname.match(/^\/s\/([^/]+)/i);
+  if (pathMatch && pathMatch[1]) {
+    try {
+      const slug = toSchoolSlug(decodeURIComponent(pathMatch[1]));
+      if (slug) {
+        persistActiveSchoolSlug(slug);
+        return slug;
+      }
+    } catch {
+      // Ignore malformed URI component
+    }
+  }
+
+  // 2. Legacy query-based ?school=<schoolId>
   const params = new URLSearchParams(window.location.search);
   const s = params.get('school');
   if (s !== null && s.trim()) {
@@ -235,7 +279,19 @@ export function getSchoolId(): string {
       return slug;
     }
   }
-  // Fallback for Home Screen / PWA launches where mobile OS strips ?school=...
+
+  // 3. Server-injected initial school ID
+  const serverInjected = (window as unknown as { __INITIAL_SCHOOL_ID__?: string })
+    .__INITIAL_SCHOOL_ID__;
+  if (serverInjected) {
+    const slug = toSchoolSlug(serverInjected);
+    if (slug && slug !== 'default') {
+      persistActiveSchoolSlug(slug);
+      return slug;
+    }
+  }
+
+  // 4. Saved active school fallback for older Home Screen shortcuts launched at /
   const savedSlug = getSavedActiveSchoolSlug();
   if (savedSlug) {
     return savedSlug;

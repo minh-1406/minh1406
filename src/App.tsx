@@ -20,6 +20,7 @@ import {
   initializeSampleDataIfEmpty,
   getLopList,
   getSchoolId,
+  buildSchoolUrl,
 } from './utils/storage';
 import {
   syncFromFirestore,
@@ -128,14 +129,19 @@ export default function App() {
   };
 
   useEffect(() => {
-    // If launched from Home Screen without ?school= param, anchor URL to the restored active school
+    // Normalize URL to canonical path-based /s/<schoolId> (preserving role & lop) so Home Screen
+    // shortcuts on iPhone/Android always launch directly into this school without losing query params.
     try {
       const url = new URL(window.location.href);
-      const urlSchool = url.searchParams.get('school');
       const activeId = getSchoolId();
-      if ((!urlSchool || !urlSchool.trim()) && activeId && activeId !== 'default') {
-        url.searchParams.set('school', activeId);
-        window.history.replaceState({}, '', url.toString());
+      const expectedPath =
+        activeId && activeId !== 'default' ? `/s/${encodeURIComponent(activeId)}` : '/';
+      if (activeId && activeId !== 'default' && url.pathname !== expectedPath) {
+        const nextUrl = buildSchoolUrl(activeId, {
+          role: url.searchParams.get('role') || undefined,
+          lop: url.searchParams.get('lop') || undefined,
+        });
+        window.history.replaceState({}, '', nextUrl);
       }
     } catch {
       // Ignore URL replace errors

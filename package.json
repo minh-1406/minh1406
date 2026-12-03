@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "NODE_ENV=production node server.ts",
     "build": "vite build",
-    "preview": "vite preview",
+    "preview": "NODE_ENV=production node server.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
@@ -22,6 +23,7 @@
     "exif-js": "^2.3.0",
     "express": "^4.21.2",
     "firebase": "^12.18.0",
+    "jimp": "^2.2.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

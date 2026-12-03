@@ -65,6 +65,7 @@ import {
   setSchoolLogo,
   toSchoolSlug,
   ACTIVE_SCHOOL_STORAGE_KEY,
+  buildSchoolUrl,
 } from '../utils/storage';
 import {
   subscribeAllSchoolData,
@@ -572,12 +573,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
     try {
       const pendingLogo = currentSchoolLogo;
 
-      // 1. Update URL query parameter (?school=<slug>) so getSchoolId() switches to the isolated school
+      // 1. Update URL to path-based /s/<slug> so Home Screen icons always launch directly into this school
       localStorage.setItem(ACTIVE_SCHOOL_STORAGE_KEY, newSlug);
       try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('school', newSlug);
-        window.history.replaceState({}, '', url.toString());
+        const currentUrl = new URL(window.location.href);
+        const nextUrl = buildSchoolUrl(newSlug, {
+          role: currentUrl.searchParams.get('role') || undefined,
+          lop: currentUrl.searchParams.get('lop') || undefined,
+        });
+        window.history.replaceState({}, '', nextUrl);
       } catch {
         // Ignore URL replace errors
       }
@@ -612,13 +616,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const getDedicatedSchoolUrl = () => {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('school', activeSchoolId);
-      return url.toString();
-    } catch {
-      return `${window.location.origin}${window.location.pathname}?school=${activeSchoolId}`;
-    }
+    return buildSchoolUrl(activeSchoolId);
   };
 
   const handleCopySchoolLink = () => {

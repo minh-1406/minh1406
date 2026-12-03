@@ -1201,6 +1201,13 @@ export async function syncSaveSchoolDisplayName(name: string, targetSchoolId?: s
   try {
     const cols = getSchoolCollections(schoolId);
     await setDoc(cols.securityRef, { schoolDisplayName: clean }, { merge: true });
+    if (typeof window !== 'undefined') {
+      fetch('/api/school-cache/invalidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ schoolId }),
+      }).catch(() => {});
+    }
     return true;
   } catch (e) {
     console.error('Error saving schoolDisplayName to Firestore:', e);
@@ -1227,6 +1234,13 @@ export async function syncSaveSchoolLogo(logoDataUrl: string, targetSchoolId?: s
   try {
     const cols = getSchoolCollections(schoolId);
     await setDoc(cols.securityRef, { schoolLogo: clean }, { merge: true });
+    if (typeof window !== 'undefined') {
+      fetch('/api/school-cache/invalidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ schoolId }),
+      }).catch(() => {});
+    }
     return true;
   } catch (e) {
     console.error('Error saving schoolLogo to Firestore:', e);
