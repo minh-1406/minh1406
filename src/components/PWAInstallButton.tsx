@@ -2,16 +2,34 @@ import React, { useState } from 'react';
 import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getShortSchoolHomeLabel } from '../utils/schoolBranding';
+import { UserRole } from '../types';
 import defaultLogoImg from '../assets/images/app-logo.jpg';
 
 interface PWAInstallButtonProps {
   schoolName: string;
   schoolLogo: string;
+  lockedRole?: UserRole | null;
+}
+
+function getPinnedPortalLabel(lockedRole?: UserRole | null): string {
+  switch (lockedRole) {
+    case 'student':
+      return 'Cổng Học Sinh (giữ nguyên đúng lớp & chức năng điểm danh)';
+    case 'teacher':
+      return 'Cổng Giáo Viên Chủ Nhiệm (giữ nguyên đúng trường & lớp)';
+    case 'union':
+      return 'Cổng Đoàn Trường (giữ nguyên toàn bộ chức năng giám sát)';
+    case 'admin':
+      return 'Cổng Quản Trị BGH (giữ nguyên toàn bộ chức năng quản trị)';
+    default:
+      return 'Toàn bộ cổng truy cập & chức năng của địa chỉ trường hiện tại';
+  }
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   schoolName,
   schoolLogo,
+  lockedRole,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showModal, setShowModal] = useState<boolean>(false);
@@ -23,8 +41,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   }
 
   const hasCustomSchool = Boolean(schoolName && schoolName !== 'DEFAULT');
-  const iconPreviewSrc = schoolLogo || defaultLogoImg;
+  const hasCustomSchoolLogo = Boolean(schoolLogo && schoolLogo.trim());
+  const iconPreviewSrc = hasCustomSchoolLogo ? schoolLogo : defaultLogoImg;
   const shortLabel = getShortSchoolHomeLabel(schoolName);
+  const currentAddressPath =
+    typeof window !== 'undefined'
+      ? `${window.location.pathname}${window.location.search}`
+      : '/';
 
   const handleNativeInstall = async () => {
     const accepted = await install();
@@ -64,7 +87,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     Thêm ra màn hình chính điện thoại
                   </h3>
                   <p className="text-[11px] text-[#5B6A61]">
-                    Mở nhanh 1 chạm với biểu tượng Logo riêng của trường
+                    Giữ nguyên toàn bộ giao diện, chức năng và Logo của địa chỉ này
                   </p>
                 </div>
               </div>
@@ -86,20 +109,32 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <div className="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-lg flex items-center justify-center overflow-hidden border border-white/40">
                 <img
                   src={iconPreviewSrc}
-                  alt={hasCustomSchool ? `Logo ${schoolName}` : 'Logo ứng dụng'}
+                  alt={hasCustomSchoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
                   className="w-full h-full object-contain"
                 />
               </div>
               <div className="text-xs font-bold text-white tracking-tight">
                 {shortLabel}
               </div>
-              {hasCustomSchool && (
-                <div className="text-[10px] text-emerald-200/90">
-                  {schoolLogo
-                    ? `Đang sử dụng Logo riêng của ${schoolName}`
-                    : `${schoolName} chưa tải Logo riêng (BGH có thể tải trong Quản trị)`}
+              <div
+                className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                  hasCustomSchoolLogo
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                    : 'bg-amber-400/20 text-amber-200 border border-amber-300/30'
+                }`}
+              >
+                {hasCustomSchoolLogo
+                  ? `Logo riêng của ${schoolName}`
+                  : hasCustomSchool
+                  ? 'Đang dùng Logo Hệ Thống (Trường chưa tải Logo riêng)'
+                  : 'Logo Hệ Thống (Mặc định)'}
+              </div>
+              <div className="text-[10px] text-white/80 leading-relaxed max-w-xs">
+                {getPinnedPortalLabel(lockedRole)}
+                <div className="font-mono text-[9px] text-emerald-200/80 mt-0.5 truncate">
+                  {currentAddressPath}
                 </div>
-              )}
+              </div>
             </div>
 
             {installSuccess ? (
@@ -158,7 +193,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </div>
 
                   <p className="text-[11px] text-[#5B6A61] bg-[#EEF1E7] border border-[#D7DCCB] rounded-xl px-3 py-2 leading-relaxed">
-                    <b>Lưu ý:</b> Hãy mở đúng <b>Link riêng của trường</b> trước khi lưu ra màn hình chính để giữ nguyên danh sách lớp, mật khẩu và Logo trường. Nếu trước đây đã lưu biểu tượng cũ bị lỗi, hãy xóa biểu tượng cũ rồi thêm lại.
+                    <b>Lưu ý:</b> Nếu trước đây đã lưu biểu tượng cũ từ bản trước, hãy xóa biểu tượng cũ rồi thêm lại từ Link/Mã QR hiện tại để nhận đúng Logo trường và vào thẳng trường không cần nhập lại link.
                   </p>
                 </div>
               </>

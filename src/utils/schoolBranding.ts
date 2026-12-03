@@ -11,10 +11,17 @@ let lastAppliedSignature = '';
 function buildShortSchoolName(schoolName: string): string {
   const clean = (schoolName || '').trim();
   if (!clean || clean === 'DEFAULT') return 'Điểm Danh';
-  // Strip common prefix "Trường " to keep home screen label concise
+  // Strip common prefix "Trường " to keep home screen label concise without cutting mid-word
   const stripped = clean.replace(/^trường\s+/i, '').trim() || clean;
-  if (stripped.length <= 12) return stripped;
-  return stripped.slice(0, 12).trim();
+  if (stripped.length <= 16) return stripped;
+  const words = stripped.split(/\s+/);
+  let acc = '';
+  for (const w of words) {
+    const next = acc ? `${acc} ${w}` : w;
+    if (next.length > 16) break;
+    acc = next;
+  }
+  return acc || stripped.slice(0, 16).trim();
 }
 
 function quickHash(str: string): string {
@@ -72,6 +79,7 @@ export async function applySchoolBrandingToDocument(params: {
 
   const { schoolId, schoolName, schoolLogo } = params;
   const hasSchool = Boolean(schoolId && schoolId !== 'default');
+  const hasCustomLogo = Boolean(schoolLogo && schoolLogo.trim());
   const displaySchoolName =
     schoolName && schoolName !== 'DEFAULT' ? schoolName : schoolId.replace(/_/g, ' ').toUpperCase();
   const fullTitle = hasSchool ? `Điểm Danh GPS — ${displaySchoolName}` : 'Điểm Danh GPS';
@@ -82,7 +90,7 @@ export async function applySchoolBrandingToDocument(params: {
   const lopParam = currentParams.get('lop')?.trim() || '';
 
   const versionTag = quickHash(
-    `${schoolId}|${displaySchoolName}|${schoolLogo ? schoolLogo.length + ':' + schoolLogo.slice(0, 64) : 'default'}`
+    `${schoolId}|${displaySchoolName}|${hasCustomLogo ? schoolLogo.length + ':' + schoolLogo.slice(0, 64) : 'system-default'}`
   );
   const signature = `${schoolId}|${displaySchoolName}|${versionTag}|${roleParam}|${lopParam}`;
   if (signature === lastAppliedSignature) return;
@@ -94,13 +102,19 @@ export async function applySchoolBrandingToDocument(params: {
   upsertMetaTag('name', 'application-name', shortName);
   upsertMetaTag('property', 'og:title', fullTitle);
 
-  // 2. Point icons and Web App Manifest to genuine HTTPS server endpoints
+  // 2. Point icons and Web App Manifest to genuine HTTPS root endpoints
   if (hasSchool) {
     const encodedSchool = encodeURIComponent(schoolId);
     const vQs = `?v=${encodeURIComponent(versionTag)}`;
-    const faviconHref = `/api/school-icon/${encodedSchool}/192.png${vQs}`;
-    const appleTouchHref = `/api/school-icon/${encodedSchool}/180.png${vQs}`;
-    const ogImageHref = `/api/school-icon/${encodedSchool}/512.png${vQs}`;
+    const faviconHref = hasCustomLogo
+      ? `/api/school-icon/${encodedSchool}/192.png${vQs}`
+      : '/pwa-192x192.png';
+    const appleTouchHref = hasCustomLogo
+      ? `/api/school-icon/${encodedSchool}/180.png${vQs}`
+      : '/apple-touch-icon.png';
+    const ogImageHref = hasCustomLogo
+      ? `/api/school-icon/${encodedSchool}/512.png${vQs}`
+      : '/pwa-512x512.png';
 
     upsertHeadLink('icon', faviconHref, { type: 'image/png', sizes: '192x192' });
     upsertHeadLink('apple-touch-icon', appleTouchHref, { sizes: '180x180' });
@@ -116,7 +130,7 @@ export async function applySchoolBrandingToDocument(params: {
     }
     manifestParams.set('v', versionTag);
 
-    replaceManifestLink(`/api/school-manifest.webmanifest?${manifestParams.toString()}`);
+    replaceManifestLink(`/manifest.webmanifest?${manifestParams.toString()}`);
   } else {
     upsertHeadLink('icon', '/pwa-192x192.png', { type: 'image/png', sizes: '192x192' });
     upsertHeadLink('apple-touch-icon', '/apple-touch-icon.png', { sizes: '180x180' });

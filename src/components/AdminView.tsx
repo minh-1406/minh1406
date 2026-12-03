@@ -62,11 +62,13 @@ import {
   getSchoolName,
   setSchoolDisplayName,
   getSchoolLogo,
+  getDisplaySchoolLogo,
   setSchoolLogo,
   toSchoolSlug,
   ACTIVE_SCHOOL_STORAGE_KEY,
   buildSchoolUrl,
 } from '../utils/storage';
+import systemLogoImg from '../assets/images/app-logo.jpg';
 import {
   subscribeAllSchoolData,
   syncFromFirestore,
@@ -115,7 +117,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // School Name, Logo & Multi-tenant Workspace Isolation state (BGH)
   const [activeSchoolId, setActiveSchoolId] = useState<string>(getSchoolId());
   const [currentSchoolDisplayName, setCurrentSchoolDisplayName] = useState<string>(getSchoolName());
-  const [currentSchoolLogo, setCurrentSchoolLogo] = useState<string>(getSchoolLogo());
+  const [currentSchoolLogo, setCurrentSchoolLogo] = useState<string>(getDisplaySchoolLogo());
+  // Separate draft logo uploaded while creating a brand-new school from default space (never leaks across schools)
+  const [draftSchoolLogo, setDraftSchoolLogo] = useState<string>('');
   const [schoolNameInput, setSchoolNameInput] = useState<string>(() => {
     const name = getSchoolName();
     return name === 'DEFAULT' ? '' : name;
@@ -426,7 +430,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const refreshData = () => {
     const currentId = getSchoolId();
     const currentName = getSchoolName();
-    const currentLogo = getSchoolLogo();
+    const currentLogo = getDisplaySchoolLogo();
     setActiveSchoolId(currentId);
     setCurrentSchoolDisplayName(currentName);
     setCurrentSchoolLogo(currentLogo);
@@ -487,16 +491,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
           setCurrentSchoolLogo(dataUrl);
 
           if (activeSchoolId !== 'default') {
+            setDraftSchoolLogo('');
             setSchoolLogo(dataUrl);
             await syncSaveSchoolLogo(dataUrl, activeSchoolId);
             setSchoolBannerFeedback({
               type: 'success',
-              msg: `Đã tải lên và đồng bộ Logo đơn vị thành công! Logo sẽ hiển thị trên tiêu đề và tự động làm biểu tượng ứng dụng khi thêm ra màn hình chính điện thoại.`,
+              msg: `Đã tải lên Logo riêng của "${currentSchoolDisplayName}" thành công! Mọi Mã QR, Link trường và biểu tượng thêm ra Màn hình chính điện thoại sẽ tự động dùng Logo này (tách biệt với Logo Hệ Thống).`,
             });
           } else {
+            setDraftSchoolLogo(dataUrl);
             setSchoolBannerFeedback({
               type: 'success',
-              msg: `Đã chọn Logo đơn vị! Hãy nhập Tên trường và bấm "Lưu Tên Trường & Kích Hoạt" để xuất Link riêng kèm biểu tượng Logo của trường.`,
+              msg: `Đã chọn Logo riêng cho hồ sơ trường mới! Hãy nhập Tên trường và bấm "Lưu Tên Trường & Kích Hoạt" để gắn Logo này riêng cho trường đó.`,
             });
           }
         } catch (err) {
@@ -528,16 +534,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Remove custom school logo and revert to default logo
+  // Remove custom school logo and revert to system default logo
   const handleRemoveSchoolLogo = async () => {
     setCurrentSchoolLogo('');
+    setDraftSchoolLogo('');
     if (activeSchoolId !== 'default') {
       setSchoolLogo('');
       await syncSaveSchoolLogo('', activeSchoolId);
     }
     setSchoolBannerFeedback({
       type: 'success',
-      msg: 'Đã xóa logo riêng và khôi phục biểu tượng mặc định cho đơn vị.',
+      msg: 'Đã gỡ Logo riêng của trường — trường hiện tạm dùng lại Logo Hệ Thống mặc định.',
     });
   };
 
@@ -571,7 +578,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
     setIsSavingSchool(true);
     try {
-      const pendingLogo = currentSchoolLogo;
+      const isSwitchingToDifferentSchool = activeSchoolId !== newSlug;
+      // Only carry over a draft logo if it was explicitly uploaded for this new school (never copy School A's logo into School B!)
+      const logoToBind =
+        activeSchoolId === 'default' && draftSchoolLogo
+          ? draftSchoolLogo
+          : !isSwitchingToDifferentSchool
+          ? getSchoolLogo()
+          : '';
 
       // 1. Update URL to path-based /s/<slug> so Home Screen icons always launch directly into this school
       localStorage.setItem(ACTIVE_SCHOOL_STORAGE_KEY, newSlug);
@@ -590,23 +604,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setSchoolDisplayName(cleanName);
       await syncSaveSchoolDisplayName(cleanName, newSlug);
 
-      // 3. If BGH selected/uploaded a logo, save it into this school's isolated namespace
-      if (pendingLogo) {
-        setSchoolLogo(pendingLogo);
-        await syncSaveSchoolLogo(pendingLogo, newSlug);
+      // 3. Only bind a custom logo if explicitly uploaded for this school
+      if (logoToBind && logoToBind.startsWith('data:image/')) {
+        setSchoolLogo(logoToBind);
+        await syncSaveSchoolLogo(logoToBind, newSlug);
       }
+      setDraftSchoolLogo('');
 
-      // 4. Sync data strictly from this school's isolated Firestore namespace
+      // 4. Sync data strictly from this school's isolated Firestore namespace (loads THIS school's own logo if any)
       await syncFromFirestore();
 
       setActiveSchoolId(newSlug);
       setCurrentSchoolDisplayName(cleanName);
+      setCurrentSchoolLogo(getDisplaySchoolLogo());
       setSchoolNameInput(cleanName);
       refreshData();
 
       const successObj = {
         type: 'success' as const,
-        msg: `Đã kích hoạt "${cleanName}" và xuất Link riêng bên dưới! Hãy bấm "Sao chép Link gửi GVCN & Học sinh" để gửi cho toàn trường — mọi dữ liệu trên Link này chỉ thuộc về riêng trường của bạn.`,
+        msg: `Đã kích hoạt hồ sơ "${cleanName}" và xuất Link riêng bên dưới! Khi mở Link/Mã QR của trường này và thêm ra Màn hình chính điện thoại, thiết bị sẽ tự giữ nguyên đúng trường, đầy đủ chức năng và Logo riêng của trường.`,
       };
       setSchoolBannerFeedback(successObj);
       setSettingsFeedback(successObj);
@@ -1060,77 +1076,120 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {!isUnion && (
         <div className="bg-[#FBFAF5] border-[1.5px] border-[#3E7C6B] rounded-2xl p-4 sm:p-5 shadow-xs">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-3.5 flex-1">
-              {/* School Logo Upload / Preview Box */}
-              <div className="flex flex-col items-center gap-1.5 shrink-0">
-                <div
-                  onClick={() => schoolLogoInputRef.current?.click()}
-                  title="Bấm để tải lên Logo riêng của trường"
-                  className="w-16 h-16 rounded-2xl bg-white border-2 border-dashed border-[#3E7C6B] hover:border-[#1F3B32] flex flex-col items-center justify-center overflow-hidden cursor-pointer shadow-2xs transition-colors group relative"
-                >
-                  {currentSchoolLogo ? (
+            <div className="flex flex-col sm:flex-row items-start gap-3.5 flex-1">
+              {/* Clear Visual Distinction: System Logo (Default) vs School Custom Logo */}
+              <div className="flex items-start gap-2.5 shrink-0 bg-[#EEF1E7] p-2.5 rounded-2xl border border-[#D7DCCB]">
+                {/* 1. System Default Logo (Read-only) */}
+                <div className="flex flex-col items-center gap-1 w-16">
+                  <div
+                    title="Logo mặc định của hệ thống Điểm Danh GPS (chỉ dùng khi trường chưa tải Logo riêng)"
+                    className="w-14 h-14 rounded-xl bg-white border border-[#D7DCCB] flex items-center justify-center overflow-hidden opacity-85"
+                  >
                     <img
-                      src={currentSchoolLogo}
-                      alt="Logo đơn vị"
+                      src={systemLogoImg}
+                      alt="Logo Hệ Thống"
                       className="w-full h-full object-contain p-1"
                     />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center text-[#3E7C6B] group-hover:text-[#1F3B32] p-1 text-center">
-                      <Plus className="w-5 h-5" />
-                      <span className="text-[9px] font-extrabold leading-tight mt-0.5">
-                        Logo Trường
-                      </span>
-                    </div>
-                  )}
+                  </div>
+                  <span className="text-[9px] font-bold text-[#5B6A61] text-center leading-tight">
+                    Logo Hệ Thống
+                  </span>
+                  <span className="text-[8px] px-1.5 py-0.5 rounded bg-white text-[#5B6A61] border border-[#D7DCCB] font-semibold">
+                    Mặc định
+                  </span>
                 </div>
-                <input
-                  ref={schoolLogoInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleUploadSchoolLogo}
-                  className="hidden"
-                />
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={isUploadingLogo}
+
+                <div className="self-center text-[#5B6A61] font-bold text-xs px-0.5">→</div>
+
+                {/* 2. School Custom Logo (Editable per school) */}
+                <div className="flex flex-col items-center gap-1.5 min-w-[78px]">
+                  <div
                     onClick={() => schoolLogoInputRef.current?.click()}
-                    className="px-2 py-0.5 bg-[#E1EEE8] hover:bg-[#cfe3da] text-[#245346] border border-[#3E7C6B]/40 rounded-md text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="Bấm để tải lên Logo riêng của trường (hiển thị trên tiêu đề, Mã QR và Màn hình chính điện thoại)"
+                    className={`w-14 h-14 rounded-xl bg-white flex flex-col items-center justify-center overflow-hidden cursor-pointer shadow-2xs transition-colors group relative ${
+                      currentSchoolLogo
+                        ? 'border-2 border-[#1F3B32]'
+                        : 'border-2 border-dashed border-[#3E7C6B] hover:border-[#1F3B32]'
+                    }`}
                   >
-                    {isUploadingLogo ? 'Đang tải...' : currentSchoolLogo ? 'Đổi Logo' : 'Tải Logo'}
-                  </button>
-                  {currentSchoolLogo && (
+                    {currentSchoolLogo ? (
+                      <img
+                        src={currentSchoolLogo}
+                        alt="Logo Riêng Của Trường"
+                        className="w-full h-full object-contain p-1"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-[#3E7C6B] group-hover:text-[#1F3B32] p-1 text-center">
+                        <Plus className="w-4 h-4" />
+                        <span className="text-[8px] font-extrabold leading-tight mt-0.5">
+                          Tải Logo
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-[9px] font-extrabold text-[#1F3B32] text-center leading-tight">
+                    Logo Trường
+                  </span>
+                  <input
+                    ref={schoolLogoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadSchoolLogo}
+                    className="hidden"
+                  />
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={handleRemoveSchoolLogo}
-                      title="Xóa logo riêng và dùng mặc định"
-                      className="p-0.5 text-[#8C341F] hover:bg-red-100 rounded cursor-pointer"
+                      disabled={isUploadingLogo}
+                      onClick={() => schoolLogoInputRef.current?.click()}
+                      className="px-2 py-0.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-md text-[9px] font-extrabold cursor-pointer transition-colors"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {isUploadingLogo ? 'Đang tải...' : currentSchoolLogo ? 'Đổi Logo' : 'Tải lên'}
                     </button>
-                  )}
+                    {currentSchoolLogo && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveSchoolLogo}
+                        title="Gỡ Logo riêng của trường và quay lại Logo Hệ Thống"
+                        className="p-0.5 text-[#8C341F] hover:bg-red-100 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="space-y-1 flex-1">
+              <div className="space-y-1.5 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#1F3B32] text-[#F4F0E4]">
                     <Building2 className="w-3.5 h-3.5 text-emerald-300" />
-                    Đơn vị Trường Học &amp; Logo Độc Lập
+                    Hồ Sơ Trường Học &amp; Logo Riêng
                   </span>
                   {currentSchoolDisplayName !== 'DEFAULT' ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/40">
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#3E7C6B]" />
-                      Đang hoạt động: {currentSchoolDisplayName} (Mã trường: {activeSchoolId})
+                      {currentSchoolDisplayName} ({activeSchoolId})
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40">
-                      Chưa đặt tên trường riêng — Nhập tên trường và tải Logo bên dưới
+                      Chưa đặt tên trường riêng — Nhập tên trường và tải Logo Trường
                     </span>
                   )}
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                      currentSchoolLogo
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                        : 'bg-amber-50 text-amber-900 border-amber-300'
+                    }`}
+                  >
+                    {currentSchoolLogo
+                      ? 'Icon Màn hình chính & QR: Logo Riêng Của Trường'
+                      : 'Icon Màn hình chính: Đang tạm dùng Logo Hệ Thống'}
+                  </span>
                 </div>
                 <p className="text-xs text-[#5B6A61] leading-relaxed">
-                  <b>Tên trường &amp; Logo riêng cho từng đơn vị:</b> BGH mỗi trường tự nhập tên trường và bấm <b>&quot;Tải Logo&quot;</b> để đưa biểu trưng của trường mình lên hệ thống. Logo trường không chỉ hiển thị trên tiêu đề mà còn <b>tự động làm biểu tượng ứng dụng (icon) khi giáo viên/học sinh thêm ra màn hình chính điện thoại</b>; mọi dữ liệu tách biệt 100% giữa các trường.
+                  <b>Phân biệt Logo Hệ Thống và Logo Trường:</b> <b>Logo Hệ Thống</b> chỉ là biểu tượng mặc định chung. Khi trường tải <b>Logo Trường</b> lên hồ sơ này, mọi <b>Link riêng &amp; Mã QR</b> tạo từ trường sẽ tự động lấy đúng <b>Logo Trường</b> đưa ra Màn hình chính điện thoại và giữ nguyên toàn bộ chức năng, giao diện của địa chỉ đó.
                 </p>
               </div>
             </div>

@@ -299,11 +299,32 @@ export function getSchoolId(): string {
   return 'default';
 }
 
+interface InitialSchoolBrandingPayload {
+  schoolId?: string;
+  displayName?: string;
+  hasCustomLogo?: boolean;
+  logoUrl?: string;
+  version?: string;
+}
+
+function getServerInjectedBranding(): InitialSchoolBrandingPayload | null {
+  if (typeof window === 'undefined') return null;
+  const payload = (
+    window as unknown as { __INITIAL_SCHOOL_BRANDING__?: InitialSchoolBrandingPayload }
+  ).__INITIAL_SCHOOL_BRANDING__;
+  if (!payload || !payload.schoolId) return null;
+  return payload.schoolId === getSchoolId() ? payload : null;
+}
+
 export function getSchoolName(): string {
   if (typeof window === 'undefined') return 'DEFAULT';
   const customName = sGet<string>(SCHOOL_DISPLAY_NAME_KEY, '');
   if (customName && customName.trim()) {
     return customName.trim();
+  }
+  const serverBranding = getServerInjectedBranding();
+  if (serverBranding?.displayName && serverBranding.displayName !== 'DEFAULT') {
+    return serverBranding.displayName;
   }
   const params = new URLSearchParams(window.location.search);
   const s = params.get('school');
@@ -326,6 +347,22 @@ export function setSchoolDisplayName(name: string): boolean {
 export function getSchoolLogo(): string {
   if (typeof window === 'undefined') return '';
   return sGet<string>(SCHOOL_LOGO_KEY, '') || '';
+}
+
+/**
+ * Display-ready custom school logo: returns stored data URL if synced locally, or the
+ * server-injected HTTPS PNG URL on cold Home Screen launches (zero flash of system logo).
+ * Returns '' when the school uses the default system logo.
+ */
+export function getDisplaySchoolLogo(): string {
+  if (typeof window === 'undefined') return '';
+  const stored = getSchoolLogo();
+  if (stored) return stored;
+  const serverBranding = getServerInjectedBranding();
+  if (serverBranding?.hasCustomLogo && serverBranding.logoUrl) {
+    return serverBranding.logoUrl;
+  }
+  return '';
 }
 
 export function setSchoolLogo(logoDataUrl: string): boolean {

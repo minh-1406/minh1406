@@ -9,7 +9,7 @@ import {
   QrCode,
 } from 'lucide-react';
 import { UserRole } from '../types';
-import { getSchoolId, getSchoolName, getSchoolLogo } from '../utils/storage';
+import { getSchoolId, getSchoolName, getDisplaySchoolLogo } from '../utils/storage';
 import { applySchoolBrandingToDocument } from '../utils/schoolBranding';
 import { PWAInstallButton } from './PWAInstallButton';
 import logoImg from '../assets/images/app-logo.jpg';
@@ -43,13 +43,13 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [schoolId, setSchoolId] = useState<string>(getSchoolId());
   const [schoolName, setSchoolName] = useState<string>(getSchoolName());
-  const [schoolLogo, setSchoolLogo] = useState<string>(getSchoolLogo());
+  const [schoolLogo, setSchoolLogo] = useState<string>(getDisplaySchoolLogo());
 
   useEffect(() => {
     const syncHeaderSchool = () => {
       const currentId = getSchoolId();
       const currentName = getSchoolName();
-      const currentLogo = getSchoolLogo();
+      const currentLogo = getDisplaySchoolLogo();
       setSchoolId(currentId);
       setSchoolName(currentName);
       setSchoolLogo(currentLogo);
@@ -85,10 +85,17 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="flex justify-between items-end gap-4 flex-wrap border-b-2 border-[#1F3B32] pb-4 mb-6">
       <div className="flex items-center gap-3">
-        <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-white flex items-center justify-center shadow-xs border border-[#1F3B32]/15 shrink-0">
+        <div
+          className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-white flex items-center justify-center shadow-xs border border-[#1F3B32]/15 shrink-0"
+          title={
+            hasSchool && schoolLogo
+              ? `Logo riêng của ${schoolName}`
+              : 'Logo Hệ Thống Điểm Danh GPS (Mặc định)'
+          }
+        >
           <img
             src={schoolLogo || logoImg}
-            alt={hasSchool ? `Logo ${schoolName}` : 'App Logo'}
+            alt={hasSchool && schoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
             className="w-full h-full object-contain p-0.5"
           />
         </div>
@@ -250,7 +257,11 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        <PWAInstallButton schoolName={schoolName} schoolLogo={schoolLogo} />
+        <PWAInstallButton
+          schoolName={schoolName}
+          schoolLogo={schoolLogo}
+          lockedRole={lockedRole}
+        />
 
         {onOpenGuide && (
           <button

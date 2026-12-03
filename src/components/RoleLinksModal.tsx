@@ -20,7 +20,15 @@ import {
   Loader2,
 } from 'lucide-react';
 import { UserRole } from '../types';
-import { getSchoolId, getSchoolName, getLopList, lopSlug, buildSchoolUrl } from '../utils/storage';
+import {
+  getSchoolId,
+  getSchoolName,
+  getDisplaySchoolLogo,
+  getLopList,
+  lopSlug,
+  buildSchoolUrl,
+} from '../utils/storage';
+import systemLogoImg from '../assets/images/app-logo.jpg';
 
 interface RoleLinksModalProps {
   isOpen: boolean;
@@ -56,6 +64,80 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+async function renderQrWithOptionalLogo(
+  url: string,
+  schoolLogoSrc: string,
+  width = 320
+): Promise<string> {
+  const baseQr = await QRCode.toDataURL(url, {
+    width,
+    margin: 2,
+    errorCorrectionLevel: schoolLogoSrc ? 'H' : 'M',
+    color: { dark: '#000000', light: '#FFFFFF' },
+  });
+  if (!schoolLogoSrc || typeof document === 'undefined') {
+    return baseQr;
+  }
+
+  try {
+    const loadImg = (src: string) =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+      });
+
+    const [qrImg, logoImg] = await Promise.all([loadImg(baseQr), loadImg(schoolLogoSrc)]);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = width;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return baseQr;
+
+    ctx.drawImage(qrImg, 0, 0, width, width);
+
+    // Draw crisp centered white rounded square frame (~20% of QR width) + school logo
+    const badgeSize = Math.round(width * 0.22);
+    const pad = Math.round(badgeSize * 0.14);
+    const x = Math.round((width - badgeSize) / 2);
+    const y = Math.round((width - badgeSize) / 2);
+    const r = Math.round(badgeSize * 0.2);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + badgeSize - r, y);
+    ctx.quadraticCurveTo(x + badgeSize, y, x + badgeSize, y + r);
+    ctx.lineTo(x + badgeSize, y + badgeSize - r);
+    ctx.quadraticCurveTo(x + badgeSize, y + badgeSize, x + badgeSize - r, y + badgeSize);
+    ctx.lineTo(x + r, y + badgeSize);
+    ctx.quadraticCurveTo(x, y + badgeSize, x, y + badgeSize - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#1F3B32';
+    ctx.lineWidth = Math.max(1.5, width * 0.006);
+    ctx.stroke();
+
+    const innerMax = badgeSize - pad * 2;
+    const natW = logoImg.naturalWidth || logoImg.width || innerMax;
+    const natH = logoImg.naturalHeight || logoImg.height || innerMax;
+    const scale = Math.min(innerMax / natW, innerMax / natH);
+    const drawW = Math.round(natW * scale);
+    const drawH = Math.round(natH * scale);
+    const drawX = Math.round((width - drawW) / 2);
+    const drawY = Math.round((width - drawH) / 2);
+    ctx.drawImage(logoImg, drawX, drawY, drawW, drawH);
+
+    return canvas.toDataURL('image/png');
+  } catch {
+    return baseQr;
+  }
+}
+
 export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   isOpen,
   onClose,
@@ -77,6 +159,8 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
 
   const schoolId = getSchoolId();
   const schoolName = getSchoolName();
+  const displaySchoolLogo = getDisplaySchoolLogo();
+  const hasCustomSchoolLogo = Boolean(displaySchoolLogo);
   const classes = getLopList();
 
   const buildRoleUrl = (targetRole: UserRole, lop?: string) => {
@@ -144,11 +228,7 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
       for (const item of visibleRoles) {
         const url = buildRoleUrl(item.role, filterClass);
         try {
-          next[item.role] = await QRCode.toDataURL(url, {
-            width: 320,
-            margin: 2,
-            color: { dark: '#000000', light: '#FFFFFF' },
-          });
+          next[item.role] = await renderQrWithOptionalLogo(url, displaySchoolLogo, 320);
         } catch (err) {
           console.error('QR generation failed for', item.role, err);
         }
@@ -162,7 +242,7 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, filterClass, schoolId, visibleRoles]);
+  }, [isOpen, filterClass, schoolId, displaySchoolLogo, visibleRoles]);
 
   // Generate QR codes for all classes when Bulk tab is opened
   useEffect(() => {
@@ -177,16 +257,8 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
         const teacherUrl = buildRoleUrl('teacher', lop);
         try {
           const [studentQrDataUrl, teacherQrDataUrl] = await Promise.all([
-            QRCode.toDataURL(studentUrl, {
-              width: 300,
-              margin: 2,
-              color: { dark: '#000000', light: '#FFFFFF' },
-            }),
-            QRCode.toDataURL(teacherUrl, {
-              width: 300,
-              margin: 2,
-              color: { dark: '#000000', light: '#FFFFFF' },
-            }),
+            renderQrWithOptionalLogo(studentUrl, displaySchoolLogo, 300),
+            renderQrWithOptionalLogo(teacherUrl, displaySchoolLogo, 300),
           ]);
           entries.push({
             lop,
@@ -209,7 +281,7 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeTab, schoolId, classes.join('|')]);
+  }, [isOpen, activeTab, schoolId, displaySchoolLogo, classes.join('|')]);
 
   if (!isOpen) return null;
 
@@ -315,10 +387,10 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
     const schoolLabel = schoolName !== 'DEFAULT' ? schoolName : 'HỆ THỐNG ĐIỂM DANH GPS';
     const includeUnionAdmin = currentRole !== 'teacher';
     const unionQr = includeUnionAdmin
-      ? await QRCode.toDataURL(buildRoleUrl('union'), { width: 260, margin: 2 })
+      ? await renderQrWithOptionalLogo(buildRoleUrl('union'), displaySchoolLogo, 260)
       : '';
     const adminQr = includeUnionAdmin
-      ? await QRCode.toDataURL(buildRoleUrl('admin'), { width: 260, margin: 2 })
+      ? await renderQrWithOptionalLogo(buildRoleUrl('admin'), displaySchoolLogo, 260)
       : '';
 
     const classCardsHtml = bulkEntries
@@ -665,7 +737,7 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
                 Chia sẻ Link &amp; Mã QR Riêng Cho Từng Bộ Phận
               </h2>
               <p className="text-xs sm:text-sm text-[#5B6A61]">
-                Khi truy cập bằng Link hoặc Mã QR riêng, người dùng sẽ vào thẳng đúng cổng của mình (ẩn các tab khác).
+                Khi truy cập bằng Link hoặc Mã QR riêng và thêm ra Màn hình chính, điện thoại sẽ giữ nguyên đúng trường, đúng cổng và biểu tượng Logo riêng của trường.
               </p>
             </div>
           </div>
@@ -676,6 +748,35 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Home Screen Icon & School Logo Binding Status Banner */}
+        <div
+          className={`mb-4 rounded-xl border p-3 flex items-center gap-3 ${
+            hasCustomSchoolLogo
+              ? 'bg-[#E1EEE8] border-[#3E7C6B]/40 text-[#1F3B32]'
+              : 'bg-[#FEF7EC] border-[#C98A3B]/40 text-[#7A521E]'
+          }`}
+        >
+          <div className="w-11 h-11 rounded-xl bg-white border border-[#1F3B32]/20 p-1 flex items-center justify-center shrink-0 shadow-2xs overflow-hidden">
+            <img
+              src={displaySchoolLogo || systemLogoImg}
+              alt={hasCustomSchoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
+              className="w-full h-full object-contain"
+            />
+          </div>
+          <div className="text-xs leading-relaxed">
+            <div className="font-extrabold">
+              {hasCustomSchoolLogo
+                ? `Đang gắn Logo Riêng Của Trường: ${schoolName}`
+                : 'Đang tạm dùng Logo Hệ Thống (Mặc định)'}
+            </div>
+            <p className="opacity-90">
+              {hasCustomSchoolLogo
+                ? 'Mọi Mã QR và Link bên dưới khi mở rồi thêm ra Màn hình chính điện thoại sẽ tự động hiển thị biểu tượng Logo này và mở thẳng đúng cổng, đầy đủ chức năng.'
+                : 'Trường này chưa tải Logo riêng trong Cổng Quản Trị. BGH có thể tải Logo trường lên để tự động thay thế Logo Hệ Thống trên Mã QR và Màn hình chính điện thoại.'}
+            </p>
+          </div>
         </div>
 
         {/* Mode Tabs */}

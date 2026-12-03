@@ -74,8 +74,30 @@ function buildShortSchoolName(schoolName: string): string {
   const clean = (schoolName || '').trim();
   if (!clean || clean === 'DEFAULT') return 'Điểm Danh';
   const stripped = clean.replace(/^trường\s+/i, '').trim() || clean;
-  if (stripped.length <= 12) return stripped;
-  return stripped.slice(0, 12).trim();
+  if (stripped.length <= 16) return stripped;
+  const words = stripped.split(/\s+/);
+  let acc = '';
+  for (const w of words) {
+    const next = acc ? `${acc} ${w}` : w;
+    if (next.length > 16) break;
+    acc = next;
+  }
+  return acc || stripped.slice(0, 16).trim();
+}
+
+function getRoleShortLabel(role: string): string {
+  switch (role) {
+    case 'teacher':
+      return 'GVCN';
+    case 'student':
+      return 'Học sinh';
+    case 'admin':
+      return 'Quản trị';
+    case 'union':
+      return 'Đoàn trường';
+    default:
+      return '';
+  }
 }
 
 function extractSchoolParamsFromUrl(urlStr: string): {
@@ -254,10 +276,19 @@ function buildSchoolManifestJson(
   lop: string
 ) {
   const hasSchool = Boolean(meta.schoolId && meta.schoolId !== 'default');
+  const hasCustomLogo = Boolean(meta.logoDataUrl && meta.logoDataUrl.startsWith('data:image/'));
+  const roleLabel = getRoleShortLabel(role);
+  const contextSuffix = roleLabel
+    ? lop
+      ? ` (${roleLabel} ${lop})`
+      : ` (${roleLabel})`
+    : lop
+    ? ` (Lớp ${lop})`
+    : '';
   const fullTitle =
     hasSchool && meta.displayName && meta.displayName !== 'DEFAULT'
-      ? `Điểm Danh GPS — ${meta.displayName}`
-      : 'Điểm Danh GPS — Quản Lý Chuyên Cần';
+      ? `Điểm Danh GPS — ${meta.displayName}${contextSuffix}`
+      : `Điểm Danh GPS — Quản Lý Chuyên Cần${contextSuffix}`;
   const shortName = buildShortSchoolName(meta.displayName);
 
   const launchParams = new URLSearchParams();
@@ -276,15 +307,18 @@ function buildSchoolManifestJson(
     : `/${launchQs ? `?${launchQs}` : ''}`;
 
   const versionQs = meta.version ? `?v=${encodeURIComponent(meta.version)}` : '';
-  const icon192 = hasSchool
-    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/192.png${versionQs}`
-    : '/pwa-192x192.png';
-  const icon512 = hasSchool
-    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/512.png${versionQs}`
-    : '/pwa-512x512.png';
-  const maskable512 = hasSchool
-    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/maskable-512.png${versionQs}`
-    : '/pwa-maskable-512x512.png';
+  const icon192 =
+    hasSchool && hasCustomLogo
+      ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/192.png${versionQs}`
+      : '/pwa-192x192.png';
+  const icon512 =
+    hasSchool && hasCustomLogo
+      ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/512.png${versionQs}`
+      : '/pwa-512x512.png';
+  const maskable512 =
+    hasSchool && hasCustomLogo
+      ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/maskable-512.png${versionQs}`
+      : '/pwa-maskable-512x512.png';
 
   return {
     id: startUrl,
@@ -292,7 +326,7 @@ function buildSchoolManifestJson(
     short_name: shortName,
     description:
       hasSchool && meta.displayName !== 'DEFAULT'
-        ? `Hệ thống điểm danh GPS của ${meta.displayName}`
+        ? `Hệ thống điểm danh GPS của ${meta.displayName}${contextSuffix}`
         : 'Ứng dụng điểm danh lớp học hàng ngày theo định vị GPS, quản lý danh sách học sinh và duyệt đơn xin phép.',
     start_url: startUrl,
     scope: '/',
@@ -331,12 +365,21 @@ function injectSchoolMetaIntoHtml(
   const hasSchool = Boolean(meta.schoolId && meta.schoolId !== 'default');
   if (!hasSchool) return html;
 
+  const hasCustomLogo = Boolean(meta.logoDataUrl && meta.logoDataUrl.startsWith('data:image/'));
+  const roleLabel = getRoleShortLabel(role);
+  const contextSuffix = roleLabel
+    ? lop
+      ? ` (${roleLabel} ${lop})`
+      : ` (${roleLabel})`
+    : lop
+    ? ` (Lớp ${lop})`
+    : '';
   const fullTitle =
     meta.displayName && meta.displayName !== 'DEFAULT'
-      ? `Điểm Danh GPS — ${meta.displayName}`
+      ? `Điểm Danh GPS — ${meta.displayName}${contextSuffix}`
       : 'Điểm Danh GPS';
   const shortName = buildShortSchoolName(meta.displayName);
-  const desc = `Hệ thống điểm danh GPS độc lập của ${meta.displayName}`;
+  const desc = `Hệ thống điểm danh GPS độc lập của ${meta.displayName}${contextSuffix}`;
 
   const manifestParams = new URLSearchParams();
   manifestParams.set('school', meta.schoolId);
@@ -344,11 +387,26 @@ function injectSchoolMetaIntoHtml(
   if (lop) manifestParams.set('lop', lop);
   if (meta.version) manifestParams.set('v', meta.version);
 
-  const manifestHref = `/api/school-manifest.webmanifest?${manifestParams.toString()}`;
+  // Serve manifest at root /manifest.webmanifest?... so its directory matches scope="/" on every mobile browser
+  const manifestHref = `/manifest.webmanifest?${manifestParams.toString()}`;
   const vQs = meta.version ? `?v=${encodeURIComponent(meta.version)}` : '';
-  const appleIconHref = `/api/school-icon/${encodeURIComponent(meta.schoolId)}/180.png${vQs}`;
-  const favIconHref = `/api/school-icon/${encodeURIComponent(meta.schoolId)}/192.png${vQs}`;
-  const ogImageHref = `/api/school-icon/${encodeURIComponent(meta.schoolId)}/512.png${vQs}`;
+  const appleIconHref = hasCustomLogo
+    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/180.png${vQs}`
+    : '/apple-touch-icon.png';
+  const favIconHref = hasCustomLogo
+    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/192.png${vQs}`
+    : '/pwa-192x192.png';
+  const ogImageHref = hasCustomLogo
+    ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/512.png${vQs}`
+    : '/pwa-512x512.png';
+
+  const initialBrandingPayload = {
+    schoolId: meta.schoolId,
+    displayName: meta.displayName,
+    hasCustomLogo,
+    logoUrl: hasCustomLogo ? favIconHref : '',
+    version: meta.version,
+  };
 
   let out = html;
 
@@ -386,7 +444,7 @@ function injectSchoolMetaIntoHtml(
   const injectedHeadSnippet = [
     `<link rel="manifest" href="${escapeHtmlAttr(manifestHref)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
-    `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};</script>`,
+    `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`,
   ].join('\n    ');
 
   out = out.replace('</head>', `    ${injectedHeadSnippet}\n  </head>`);
