@@ -1,0 +1,57 @@
+{
+  "functions": {
+    "api/*.ts": {
+      "includeFiles": "{dist/index.html,dist/*.png,public/*.png,firebase-applet-config.json,server/branding.mjs}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/school-icon/:schoolId/:file",
+      "destination": "/api/school-icon?schoolId=:schoolId&file=:file"
+    },
+    {
+      "source": "/api/school-cache/invalidate",
+      "destination": "/api/school-cache-invalidate"
+    },
+    {
+      "source": "/api/school-manifest.webmanifest",
+      "destination": "/api/school-manifest"
+    },
+    {
+      "source": "/school-manifest.webmanifest",
+      "destination": "/api/school-manifest"
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "has": [
+        {
+          "type": "query",
+          "key": "school"
+        }
+      ],
+      "destination": "/api/school-manifest"
+    },
+    {
+      "source": "/s/:schoolId",
+      "destination": "/api/ssr?schoolPath=:schoolId"
+    },
+    {
+      "source": "/s/:schoolId/:rest*",
+      "destination": "/api/ssr?schoolPath=:schoolId"
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "query",
+          "key": "school"
+        }
+      ],
+      "destination": "/api/ssr"
+    },
+    {
+      "source": "/((?!api/|assets/|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
