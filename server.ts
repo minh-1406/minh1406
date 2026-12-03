@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -394,6 +395,7 @@ function injectSchoolMetaIntoHtml(
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '1mb' }));
 
   // 1. Cache invalidation endpoint called right after BGH updates school name or logo
@@ -491,7 +493,10 @@ async function startServer() {
     // Development mode: mount Vite middlewares and inject per-school head tags into transformed HTML
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'custom',
     });
 
@@ -560,7 +565,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[server] Running on http://0.0.0.0:${PORT} (${isProd ? 'production' : 'development'})`);
   });
 }
