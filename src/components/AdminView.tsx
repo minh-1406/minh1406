@@ -1674,6 +1674,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </h4>
                   <div className="flex items-center gap-2">
                     {(() => {
+                      const classCfg = getClassConfig(currentDetailClass.className);
                       const classPhotos = currentDetailClass.roster.flatMap((s) => {
                         const rec = currentDetailClass.records[s.id];
                         if (!rec) return [];
@@ -1683,7 +1684,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             src: rec.proxyPhoto || rec.excusePhoto,
                             captureTime: rec.proxyPhotoCaptureTime || rec.excusePhotoCaptureTime || (rec.checkinTime ? format24hDateTime(rec.checkinTime) : '—'),
                             submitTime: rec.checkinTime ? format24hDateTime(rec.checkinTime) : format24hDateTime(Date.now()),
-                            title: `Điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`
+                            title: `Điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`,
+                            lat: rec.proxyLat ?? rec.checkinLat ?? null,
+                            lng: rec.proxyLng ?? rec.checkinLng ?? null,
+                            accuracy: rec.proxyAccuracy ?? rec.checkinAccuracy ?? null,
+                            distance: rec.distance ?? null,
+                            classLat: rec.proxyClassLat ?? classCfg?.lat ?? null,
+                            classLng: rec.proxyClassLng ?? classCfg?.lng ?? null,
+                            classRadius: rec.proxyClassRadius ?? classCfg?.radius ?? null,
+                            isProxyPhoto: true,
                           });
                         }
                         if (rec.excusePhoto && rec.checkinSource !== 'monitor_proxy') {
@@ -1878,22 +1887,40 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     <div className="flex flex-col gap-1 bg-indigo-50/70 p-1.5 rounded-lg border border-indigo-200">
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          const cfg = getClassConfig(currentDetailClass.className);
                                           onOpenLightbox({
                                             src: proxyPhoto,
                                             captureTime: proxyCaptureTime,
                                             submitTime: format24hDateTime(rec?.checkinTime || Date.now()),
-                                            title: `Ảnh điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`
-                                          })
-                                        }
+                                            title: `Ảnh điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`,
+                                            lat: rec?.proxyLat ?? rec?.checkinLat ?? null,
+                                            lng: rec?.proxyLng ?? rec?.checkinLng ?? null,
+                                            accuracy: rec?.proxyAccuracy ?? rec?.checkinAccuracy ?? null,
+                                            distance: rec?.distance ?? null,
+                                            classLat: rec?.proxyClassLat ?? cfg?.lat ?? null,
+                                            classLng: rec?.proxyClassLng ?? cfg?.lng ?? null,
+                                            classRadius: rec?.proxyClassRadius ?? cfg?.radius ?? null,
+                                            isProxyPhoto: true,
+                                          });
+                                        }}
                                         className="inline-flex items-center gap-1 text-indigo-700 hover:text-indigo-900 font-bold underline cursor-pointer text-left"
                                       >
                                         <Eye className="w-3.5 h-3.5 flex-shrink-0" />
-                                        <span>Xem ảnh BCS gửi</span>
+                                        <span>
+                                          {(rec?.proxyLat ?? rec?.checkinLat) != null
+                                            ? '📍 Xem ảnh & vị trí BCS'
+                                            : 'Xem ảnh BCS gửi'}
+                                        </span>
                                       </button>
                                       <div className="text-[10px] text-slate-700 space-y-0.5 font-mono">
                                         <div><b className="font-sans">1. EXIF:</b> {proxyCaptureTime || '—'}</div>
                                         <div><b className="font-sans">2. Gửi:</b> {rec?.checkinTime ? format24hDateTime(rec.checkinTime) : '—'}</div>
+                                        {(rec?.proxyLat ?? rec?.checkinLat) != null && (
+                                          <div className="text-emerald-800 font-sans font-bold">
+                                            📍 Đã gắn tọa độ GPS
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   ) : excusePhoto ? (

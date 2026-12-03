@@ -217,6 +217,13 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       status: AttendanceStatus;
       debtType?: 'has_paper' | 'owing_paper';
       reason?: string;
+      lat?: number | null;
+      lng?: number | null;
+      accuracy?: number | null;
+      distance?: number | null;
+      classLat?: number | null;
+      classLng?: number | null;
+      classRadius?: number | null;
     }> = [];
 
     roster.forEach((student) => {
@@ -253,12 +260,19 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
           captureTime: rec.proxyPhotoCaptureTime || rec.excusePhotoCaptureTime || (rec.checkinTime ? format24hDateTime(rec.checkinTime) : 'Chưa có thông tin'),
           submittedTime: rec.checkinTime ? format24hDateTime(rec.checkinTime) : format24hDateTime(Date.now()),
           status: rec.status,
+          lat: rec.proxyLat ?? rec.checkinLat ?? null,
+          lng: rec.proxyLng ?? rec.checkinLng ?? null,
+          accuracy: rec.proxyAccuracy ?? rec.checkinAccuracy ?? null,
+          distance: rec.distance ?? null,
+          classLat: rec.proxyClassLat ?? config.lat ?? null,
+          classLng: rec.proxyClassLng ?? config.lng ?? null,
+          classRadius: rec.proxyClassRadius ?? config.radius ?? null,
         });
       }
     });
 
     return list;
-  }, [roster, dayData]);
+  }, [roster, dayData, config.lat, config.lng, config.radius]);
 
   // Notification / toast feedback
   const [feedback, setFeedback] = useState<{
@@ -2959,28 +2973,63 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                             <td className="py-3 px-3 text-xs">
                               {proxyPhoto ? (
                                 <div className="space-y-1.5 bg-indigo-50/70 p-2.5 rounded-xl border border-indigo-200">
-                                  <div className="flex items-center justify-between gap-1">
+                                  <div className="flex items-center justify-between gap-1 flex-wrap">
                                     <span className="text-[10px] font-extrabold text-indigo-900 bg-indigo-100 px-1.5 py-0.5 rounded border border-indigo-300">
                                       📷 Ảnh ĐD hộ (BCS gửi)
                                     </span>
                                     <button
                                       type="button"
-                                      onClick={() => onOpenLightbox(proxyPhoto)}
+                                      onClick={() =>
+                                        onOpenLightbox({
+                                          src: proxyPhoto,
+                                          captureTime: proxyCaptureTime,
+                                          submitTime: rec?.checkinTime || Date.now(),
+                                          title: `Ảnh điểm danh hộ BCS - ${student.name} (${selectedLop})`,
+                                          lat: rec?.proxyLat ?? rec?.checkinLat ?? null,
+                                          lng: rec?.proxyLng ?? rec?.checkinLng ?? null,
+                                          accuracy: rec?.proxyAccuracy ?? rec?.checkinAccuracy ?? null,
+                                          distance: rec?.distance ?? null,
+                                          classLat: rec?.proxyClassLat ?? config.lat ?? null,
+                                          classLng: rec?.proxyClassLng ?? config.lng ?? null,
+                                          classRadius: rec?.proxyClassRadius ?? config.radius ?? null,
+                                          isProxyPhoto: true,
+                                        })
+                                      }
                                       className="text-[10px] text-indigo-700 hover:underline font-bold cursor-pointer"
                                     >
-                                      Phóng to
+                                      {(rec?.proxyLat ?? rec?.checkinLat) != null ? '📍 Ảnh & Vị trí' : 'Phóng to'}
                                     </button>
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <img
                                       src={proxyPhoto}
                                       alt="Ảnh điểm danh hộ"
-                                      onClick={() => onOpenLightbox(proxyPhoto)}
+                                      onClick={() =>
+                                        onOpenLightbox({
+                                          src: proxyPhoto,
+                                          captureTime: proxyCaptureTime,
+                                          submitTime: rec?.checkinTime || Date.now(),
+                                          title: `Ảnh điểm danh hộ BCS - ${student.name} (${selectedLop})`,
+                                          lat: rec?.proxyLat ?? rec?.checkinLat ?? null,
+                                          lng: rec?.proxyLng ?? rec?.checkinLng ?? null,
+                                          accuracy: rec?.proxyAccuracy ?? rec?.checkinAccuracy ?? null,
+                                          distance: rec?.distance ?? null,
+                                          classLat: rec?.proxyClassLat ?? config.lat ?? null,
+                                          classLng: rec?.proxyClassLng ?? config.lng ?? null,
+                                          classRadius: rec?.proxyClassRadius ?? config.radius ?? null,
+                                          isProxyPhoto: true,
+                                        })
+                                      }
                                       className="w-12 h-12 object-cover rounded-lg border border-indigo-300 cursor-pointer shadow-2xs shrink-0 hover:opacity-90 transition-opacity"
                                     />
                                     <div className="text-[10px] font-mono space-y-0.5 text-slate-700">
                                       <div><b>Chụp:</b> {proxyCaptureTime || '—'}</div>
                                       <div><b>Gửi:</b> {rec?.checkinTime ? format24hDateTime(rec.checkinTime) : format24hDateTime(Date.now())}</div>
+                                      {(rec?.proxyLat ?? rec?.checkinLat) != null && (
+                                        <div className="text-emerald-800 font-sans font-bold">
+                                          📍 Có định vị GPS (Bấm ảnh xem vị trí)
+                                        </div>
+                                      )}
                                     </div>
                                   </div>
                                   {rec?.excuseReason && (
@@ -3014,7 +3063,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                       <img
                                         src={excusePhoto}
                                         alt="Ảnh đơn"
-                                        onClick={() => onOpenLightbox(excusePhoto)}
+                                        onClick={() =>
+                                          onOpenLightbox({
+                                            src: excusePhoto,
+                                            captureTime: excuseCaptureTime,
+                                            submitTime: rec?.excuseSubmittedAt || Date.now(),
+                                            title: `Đơn xin phép - ${student.name} (${selectedLop})`,
+                                          })
+                                        }
                                         className="w-10 h-10 object-cover rounded-lg border border-amber-300 cursor-pointer shrink-0 hover:opacity-90"
                                       />
                                       <div className="text-[10px] font-mono text-slate-700">
@@ -3624,9 +3680,24 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                               src={item.photo}
                               alt={item.studentName}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200 cursor-pointer"
-                              onClick={() => onOpenLightbox(item.photo)}
+                              onClick={() =>
+                                onOpenLightbox({
+                                  src: item.photo,
+                                  captureTime: item.captureTime,
+                                  submitTime: item.submittedTime,
+                                  title: `${item.typeLabel} - ${item.studentName} (${selectedLop})`,
+                                  lat: item.lat,
+                                  lng: item.lng,
+                                  accuracy: item.accuracy,
+                                  distance: item.distance,
+                                  classLat: item.classLat,
+                                  classLng: item.classLng,
+                                  classRadius: item.classRadius,
+                                  isProxyPhoto: item.type === 'proxy',
+                                })
+                              }
                             />
-                            <div className="absolute top-2 left-2">
+                            <div className="absolute top-2 left-2 flex flex-wrap gap-1">
                               <span
                                 className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-extrabold shadow-sm ${
                                   item.type === 'proxy'
@@ -3636,13 +3707,33 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                               >
                                 {item.typeLabel}
                               </span>
+                              {item.lat != null && item.lng != null && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-600 text-white shadow-sm">
+                                  📍 GPS
+                                </span>
+                              )}
                             </div>
                             <button
                               type="button"
-                              onClick={() => onOpenLightbox(item.photo)}
-                              className="absolute bottom-2 right-2 px-2 py-1 bg-black/70 hover:bg-black text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                              onClick={() =>
+                                onOpenLightbox({
+                                  src: item.photo,
+                                  captureTime: item.captureTime,
+                                  submitTime: item.submittedTime,
+                                  title: `${item.typeLabel} - ${item.studentName} (${selectedLop})`,
+                                  lat: item.lat,
+                                  lng: item.lng,
+                                  accuracy: item.accuracy,
+                                  distance: item.distance,
+                                  classLat: item.classLat,
+                                  classLng: item.classLng,
+                                  classRadius: item.classRadius,
+                                  isProxyPhoto: item.type === 'proxy',
+                                })
+                              }
+                              className="absolute bottom-2 right-2 px-2 py-1 bg-black/75 hover:bg-black text-white text-[10px] font-bold rounded-lg cursor-pointer"
                             >
-                              🔍 Phóng to
+                              {item.lat != null && item.lng != null ? '📍 Xem ảnh & vị trí' : '🔍 Phóng to'}
                             </button>
                           </div>
 

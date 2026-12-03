@@ -259,8 +259,13 @@ export function checkDuplicatePhotoInClass(
 
     const proxyFp = getPhotoFingerprint(rec.proxyPhoto);
     const excuseFp = getPhotoFingerprint(rec.excusePhoto);
+    const rawProxyFp = rec.proxyPhotoRawFingerprint || '';
 
-    if ((proxyFp && proxyFp === newFp) || (excuseFp && excuseFp === newFp)) {
+    if (
+      (proxyFp && proxyFp === newFp) ||
+      (excuseFp && excuseFp === newFp) ||
+      (rawProxyFp && rawProxyFp === newFp)
+    ) {
       return {
         isDuplicate: true,
         usedByStudentId: sId,

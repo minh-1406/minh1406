@@ -36,6 +36,7 @@ import {
   getSchoolId,
   format24hDateTime,
   detectMockLocation,
+  stampGpsWatermarkOnPhoto,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule } from '../types';
 import {
@@ -47,7 +48,12 @@ import {
   syncAppendClassLog,
   syncSavePendingDevice,
 } from '../utils/firestoreSync';
-import { getSafePhotoCaptureTime, verifyPhotoExifDateSafe, checkDuplicatePhotoInClass } from '../utils/exifHelper';
+import {
+  getSafePhotoCaptureTime,
+  verifyPhotoExifDateSafe,
+  checkDuplicatePhotoInClass,
+  getPhotoFingerprint,
+} from '../utils/exifHelper';
 
 interface StudentViewProps {
   selectedLop: string;
@@ -267,20 +273,42 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
           const submitNow = Date.now();
           const capTime = monitorPhotoCaptureTime || format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
+          const accuracy = Math.round(pos.coords.accuracy || 0);
+          const rawPhotoFp = getPhotoFingerprint(monitorPhotoPreview);
+
+          // Đóng dấu tọa độ GPS + thời gian lên ảnh điểm danh hộ để xuất kèm định vị
+          const stampedProxyPhoto = await stampGpsWatermarkOnPhoto(monitorPhotoPreview, {
+            lat,
+            lng,
+            accuracy,
+            distance: Math.round(distance),
+            lop: selectedLop,
+            timeText: format24hDateTime(submitNow),
+          });
 
           const proxyRecord = {
             name: targetStudent?.name || selectedProxyStudentId,
             status: 'proxy_pending' as AttendanceStatus,
             checkinSource: 'monitor_proxy' as const,
             checkinTime: submitNow,
-            distance,
-            proxyPhoto: monitorPhotoPreview,
+            distance: Math.round(distance),
+            checkinLat: lat,
+            checkinLng: lng,
+            checkinAccuracy: accuracy,
+            proxyLat: lat,
+            proxyLng: lng,
+            proxyAccuracy: accuracy,
+            proxyClassLat: cfg.lat,
+            proxyClassLng: cfg.lng,
+            proxyClassRadius: cfg.radius,
+            proxyPhotoRawFingerprint: rawPhotoFp,
+            proxyPhoto: stampedProxyPhoto,
             proxyPhotoCaptureTime: capTime,
-            excusePhoto: monitorPhotoPreview,
+            excusePhoto: stampedProxyPhoto,
             excusePhotoCaptureTime: capTime,
             excuseSubmittedAt: submitNow,
             lastUpdatedByTeacherAt: submitNow,
-            lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (Cách lớp ~${Math.round(distance)}m, Chờ GVCN duyệt)`,
+            lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m, Chờ GVCN duyệt)`,
           };
 
           const txRes = await syncAtomicAttendanceUpdate({
@@ -302,7 +330,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
           setMonitorStatus({
             type: 'ok',
-            msg: `Đã gửi điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId}) kèm ảnh (Vị trí hợp lệ cách lớp ~${Math.round(distance)}m)! Vui lòng chờ GVCN duyệt.`
+            msg: `Đã gửi điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId}) kèm ảnh & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m)! Vui lòng chờ GVCN duyệt.`
           });
 
           setMonitorPhotoFile(null);
@@ -669,6 +697,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
               checkinSource: 'gps',
               checkinTime: checkinTs,
               distance,
+              checkinLat: lat,
+              checkinLng: lng,
+              checkinAccuracy: Math.round(pos.coords.accuracy || 0),
               flagged,
               flagReason,
             },
@@ -1126,10 +1157,15 @@ export const StudentView: React.FC<StudentViewProps> = ({
                   Hệ thống ghi nhận bạn <b>Có mặt (BCS xác nhận)</b> và chờ GVCN xem ảnh để xác nhận duyệt lần cuối.
                 </p>
                 {todayR.proxyPhoto && (
-                  <div className="pt-1">
+                  <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
                     <span className="text-[11px] font-mono text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
                       Giờ chụp EXIF: {todayR.proxyPhotoCaptureTime || 'Đã ghi nhận'}
                     </span>
+                    {todayR.proxyLat != null && todayR.proxyLng != null && (
+                      <span className="text-[11px] font-mono text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">
+                        📍 GPS: {todayR.proxyLat.toFixed(5)}, {todayR.proxyLng.toFixed(5)}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

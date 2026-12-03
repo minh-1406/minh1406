@@ -393,6 +393,98 @@ export function fileToCompressedDataURL(
   });
 }
 
+/**
+ * Đóng dấu tọa độ GPS, khoảng cách đến tâm lớp và thời gian trực tiếp lên góc dưới ảnh điểm danh hộ của BCS.
+ * Giúp ảnh tự mang bằng chứng định vị kể cả khi tải về hoặc xem nhanh.
+ */
+export function stampGpsWatermarkOnPhoto(
+  dataUrl: string,
+  info: {
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    distance?: number;
+    lop?: string;
+    timeText?: string;
+  }
+): Promise<string> {
+  return new Promise((resolve) => {
+    if (!dataUrl || typeof document === 'undefined') {
+      resolve(dataUrl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(dataUrl);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const fontSize = Math.max(11, Math.min(18, Math.round(w * 0.025)));
+        const padX = Math.max(8, Math.round(w * 0.022));
+        const lineGap = Math.round(fontSize * 1.38);
+        const barH = Math.round(lineGap * 2 + fontSize * 0.85);
+        const barY = Math.max(0, h - barH);
+
+        // Translucent dark gradient strip at bottom
+        const grad = ctx.createLinearGradient(0, barY - 12, 0, h);
+        grad.addColorStop(0, 'rgba(10, 20, 16, 0.0)');
+        grad.addColorStop(0.22, 'rgba(10, 20, 16, 0.72)');
+        grad.addColorStop(1, 'rgba(10, 20, 16, 0.88)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, Math.max(0, barY - 12), w, h - Math.max(0, barY - 12));
+
+        // Left emerald accent bar
+        ctx.fillStyle = '#34D399';
+        ctx.fillRect(padX, barY + Math.round(fontSize * 0.35), 3, Math.max(16, barH - Math.round(fontSize * 0.7)));
+
+        const textX = padX + 9;
+        const accStr = info.accuracy && info.accuracy > 0 ? ` (±${Math.round(info.accuracy)}m)` : '';
+        const distStr = info.distance !== undefined ? ` • Cách lớp ~${Math.round(info.distance)}m` : '';
+        const line1 = `GPS: ${info.lat.toFixed(6)}, ${info.lng.toFixed(6)}${accStr}${distStr}`;
+        const line2 = `${info.timeText || format24hDateTime(Date.now())} • BCS điểm danh hộ${info.lop ? ` • Lớp ${info.lop}` : ''}`;
+
+        ctx.textBaseline = 'top';
+        ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.fillStyle = '#6EE7B7';
+        ctx.fillText(line1, textX, barY + Math.round(fontSize * 0.32), w - textX - padX);
+
+        ctx.font = `600 ${Math.max(10, fontSize - 1)}px system-ui, -apple-system, sans-serif`;
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillText(line2, textX, barY + Math.round(fontSize * 0.32) + lineGap, w - textX - padX);
+
+        // Keep compact size for Firestore
+        const MAX_LEN = 52000;
+        let out = canvas.toDataURL('image/jpeg', 0.65);
+        if (out.length > MAX_LEN) {
+          out = canvas.toDataURL('image/jpeg', 0.52);
+        }
+        if (out.length > MAX_LEN) {
+          out = canvas.toDataURL('image/jpeg', 0.42);
+        }
+        resolve(out || dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 // File Parsing for Roster
 function looksLikeHeaderCell(v: unknown): boolean {
   const t = String(v || '')

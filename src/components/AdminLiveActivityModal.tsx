@@ -25,6 +25,7 @@ import {
   fmtTime,
   format24hDateTime,
   getClassLogs,
+  getClassConfig,
   lopSlug,
 } from '../utils/storage';
 
@@ -508,18 +509,33 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
                     {item.photo && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const rec = item.record;
+                          const cfg = getClassConfig(item.lop);
+                          const isProxy = item.type === 'bcs_proxy' || item.type === 'proxy_dec';
                           onOpenLightbox({
                             src: item.photo!,
                             captureTime: item.photoCaptureTime,
                             submitTime: item.timestamp,
                             title: `Nhật ký minh chứng - Lớp ${item.lop} (${item.studentName})`,
-                          })
-                        }
+                            lat: rec?.proxyLat ?? rec?.checkinLat ?? null,
+                            lng: rec?.proxyLng ?? rec?.checkinLng ?? null,
+                            accuracy: rec?.proxyAccuracy ?? rec?.checkinAccuracy ?? null,
+                            distance: rec?.distance ?? null,
+                            classLat: rec?.proxyClassLat ?? cfg?.lat ?? null,
+                            classLng: rec?.proxyClassLng ?? cfg?.lng ?? null,
+                            classRadius: rec?.proxyClassRadius ?? cfg?.radius ?? null,
+                            isProxyPhoto: isProxy,
+                          });
+                        }}
                         className="px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5 shadow-2xs"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        <span>Xem minh chứng ảnh</span>
+                        <span>
+                          {(item.record?.proxyLat ?? item.record?.checkinLat) != null
+                            ? 'Xem ảnh & vị trí GPS'
+                            : 'Xem minh chứng ảnh'}
+                        </span>
                       </button>
                     )}
                   </div>

@@ -55,6 +55,16 @@ export interface AttendanceRecord {
   excusePhotoCaptureTime?: string | null;
   proxyPhoto?: string | null;
   proxyPhotoCaptureTime?: string | null;
+  proxyPhotoRawFingerprint?: string;
+  proxyLat?: number;
+  proxyLng?: number;
+  proxyAccuracy?: number;
+  proxyClassLat?: number;
+  proxyClassLng?: number;
+  proxyClassRadius?: number;
+  checkinLat?: number;
+  checkinLng?: number;
+  checkinAccuracy?: number;
   excuseSubmittedAt?: number;
   excuseDecidedAt?: number;
   lastUpdatedByTeacherAt?: number;
