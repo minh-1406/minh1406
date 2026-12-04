@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   FileText,
   Layers,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   getAttendanceReport,
@@ -19,17 +20,26 @@ import {
   getDetailedAbsenceRecords,
   getAllDetailedAbsenceRecords,
   getReportModeLabel,
-  getWeekRange,
   getLopList,
   fmtDateVN,
   format24hDateTime,
   getSchoolName,
+  getPeriodReportConfirmation,
+  getDayData,
+  setDayData,
+  getRoster,
 } from '../utils/storage';
+import {
+  syncSavePeriodReportConfirmation,
+  syncSaveDayData,
+  syncAppendClassLog,
+} from '../utils/firestoreSync';
 import {
   ReportMode,
   ClassAttendanceReport,
   SchoolAttendanceReport,
   DetailedAbsenceRecord,
+  MonthlyReportSignoff,
 } from '../types';
 
 interface ReportsModalProps {
@@ -57,12 +67,15 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
   const [schoolReport, setSchoolReport] = useState<SchoolAttendanceReport | null>(null);
   const [detailedRecords, setDetailedRecords] = useState<DetailedAbsenceRecord[]>([]);
   const [classList, setClassList] = useState<string[]>([]);
+  const [periodSignoff, setPeriodSignoff] = useState<MonthlyReportSignoff | null>(null);
+  const [confirmFeedback, setConfirmFeedback] = useState<string>('');
 
   // Update currentLop when modal opens or initialLop changes
   useEffect(() => {
     if (isOpen) {
       const allLop = getLopList();
       setClassList(allLop);
+      setConfirmFeedback('');
       if (initialLop) {
         setCurrentLop(initialLop);
       } else if (isAdmin) {
@@ -76,6 +89,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
   // Handle mode switch and reset default targetValue
   const handleModeChange = (newMode: ReportMode) => {
     setReportMode(newMode);
+    setConfirmFeedback('');
     if (newMode === 'day' || newMode === 'week') {
       setTargetValue(todayStr);
     } else if (newMode === 'month') {
@@ -86,24 +100,126 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
-  // Re-generate report on dependencies change
-  useEffect(() => {
-    if (!isOpen) return;
-
+  const refreshReportData = () => {
     if (currentLop === 'ALL') {
       const sReport = getSchoolAttendanceReport(reportMode, targetValue);
       setSchoolReport(sReport);
       setClassReport(null);
+      setPeriodSignoff(null);
       const absences = getAllDetailedAbsenceRecords(reportMode, targetValue);
       setDetailedRecords(absences);
     } else if (currentLop) {
       const cReport = getAttendanceReport(currentLop, reportMode, targetValue);
       setClassReport(cReport);
       setSchoolReport(null);
+      setPeriodSignoff(getPeriodReportConfirmation(currentLop, reportMode, targetValue));
       const absences = getDetailedAbsenceRecords(currentLop, reportMode, targetValue);
       setDetailedRecords(absences);
     }
+  };
+
+  // Re-generate report on dependencies change
+  useEffect(() => {
+    if (!isOpen) return;
+    setConfirmFeedback('');
+    refreshReportData();
   }, [isOpen, currentLop, reportMode, targetValue]);
+
+  const handleConfirmCurrentReport = () => {
+    if (!currentLop || currentLop === 'ALL' || !classReport) return;
+    const now = Date.now();
+    const totalStudents = classReport.students.length;
+    const presentSum = classReport.students.reduce((acc, s) => acc + s.presentCount, 0);
+    const excusedSum = classReport.students.reduce((acc, s) => acc + s.excusedCount, 0);
+    const absentSum = classReport.students.reduce((acc, s) => acc + s.absentCount, 0);
+    const avgRate =
+      totalStudents > 0
+        ? Math.round(classReport.students.reduce((acc, s) => acc + s.rate, 0) / totalStudents)
+        : 0;
+
+    if (reportMode === 'day') {
+      const freshDay = getDayData(currentLop, targetValue);
+      const roster = getRoster(currentLop);
+      const pCount = roster.filter((s) => {
+        const st = freshDay.records[s.id]?.status;
+        return st === 'present' || st === 'late';
+      }).length;
+      const lCount = roster.filter((s) => freshDay.records[s.id]?.status === 'late').length;
+      const eCount = roster.filter((s) =>
+        ['excused_pending', 'excused_approved', 'excused_rejected'].includes(
+          freshDay.records[s.id]?.status || ''
+        )
+      ).length;
+      const aCount = roster.filter((s) => {
+        const rec = freshDay.records[s.id];
+        if (!rec || rec.status === 'none') return true;
+        return rec.status === 'absent';
+      }).length;
+
+      freshDay.dailyReportSignoff = {
+        isFinalized: true,
+        finalizedAt: now,
+        teacherName: `GVCN Lớp ${currentLop}`,
+        summary: {
+          totalStudents: roster.length,
+          presentCount: pCount,
+          lateCount: lCount,
+          excusedCount: eCount,
+          absentCount: aCount,
+        },
+      };
+      setDayData(currentLop, targetValue, freshDay);
+      syncSaveDayData(currentLop, targetValue, freshDay);
+    }
+
+    const newSignoff: MonthlyReportSignoff = {
+      lop: currentLop,
+      monthKey: `${reportMode}:${targetValue}`,
+      signedAt: now,
+      teacherName: `GVCN Lớp ${currentLop}`,
+      summary: {
+        totalStudents,
+        totalDaysRecorded: classReport.totalDaysRecorded,
+        finalizedDaysCount:
+          reportMode === 'day' ? 1 : (classReport.finalizedDaysCount || classReport.totalDaysRecorded),
+        presentCount: presentSum,
+        excusedCount: excusedSum,
+        absentCount: absentSum,
+        rate: avgRate,
+      },
+    };
+
+    syncSavePeriodReportConfirmation(currentLop, reportMode, targetValue, newSignoff);
+    syncAppendClassLog(currentLop, {
+      actorRole: 'gvcn',
+      actorName: `GVCN Lớp ${currentLop}`,
+      actorId: 'GVCN',
+      actionTitle: `GVCN xác nhận báo cáo (${getReportModeLabel(reportMode, targetValue)})`,
+      details: `Đã bấm xác nhận báo cáo chuyên cần lớp ${currentLop} kỳ ${getReportModeLabel(reportMode, targetValue)}`,
+    });
+
+    setPeriodSignoff(newSignoff);
+    setConfirmFeedback(
+      `Đã xác nhận báo cáo Lớp ${currentLop} (${getReportModeLabel(reportMode, targetValue)}) gửi BGH & Đoàn trường!`
+    );
+    refreshReportData();
+  };
+
+  const handleCancelCurrentReportConfirm = () => {
+    if (!currentLop || currentLop === 'ALL') return;
+    if (reportMode === 'day') {
+      const freshDay = getDayData(currentLop, targetValue);
+      delete freshDay.dailyReportSignoff;
+      setDayData(currentLop, targetValue, freshDay);
+      syncSaveDayData(currentLop, targetValue, freshDay);
+    }
+    syncSavePeriodReportConfirmation(currentLop, reportMode, targetValue, null);
+    setPeriodSignoff(null);
+    setConfirmFeedback(
+      `Đã hủy trạng thái xác nhận báo cáo Lớp ${currentLop} (${getReportModeLabel(reportMode, targetValue)}).`
+    );
+    refreshReportData();
+  };
 
   // Shift day/week helper
   const handleShiftDate = (days: number) => {
@@ -419,13 +535,19 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
         <div class="footer-sign">
           <div class="sign-col">
-            <div class="sign-title">Người lập báo cáo</div>
-            <p style="color: #6B7280; font-style: italic;">(Ký và ghi rõ họ tên)</p>
+            <div class="sign-title">${currentLop === 'ALL' ? 'Người lập báo cáo' : `Giáo viên chủ nhiệm Lớp ${currentLop}`}</div>
+            ${
+              currentLop !== 'ALL' && periodSignoff
+                ? `<div style="margin-top: -35px; padding: 8px 10px; border: 1.5px solid #245346; background: #E1EEE8; color: #245346; border-radius: 8px; font-weight: bold; font-size: 11px;">
+                    ✓ GVCN ĐÃ XÁC NHẬN BÁO CÁO<br/>
+                    <span style="font-weight: normal;">Lúc: ${format24hDateTime(periodSignoff.signedAt)}</span>
+                  </div>`
+                : `<p style="color: #6B7280; font-style: italic;">${currentLop === 'ALL' ? '(Xác nhận tổng hợp)' : '(Chưa bấm xác nhận báo cáo trên hệ thống)'}</p>`
+            }
           </div>
           <div class="sign-col">
             <p style="font-size: 11px; color: #5B6A61; margin-bottom: 4px;">Xuất lúc: ${exportedAtText}</p>
             <div class="sign-title">Ban Giám Hiệu / Quản Trị</div>
-            <p style="color: #6B7280; font-style: italic;">(Ký, đóng dấu)</p>
           </div>
         </div>
 
@@ -826,12 +948,13 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                         <th className="p-2.5 font-bold text-center text-[#7A521E]">Có phép</th>
                         <th className="p-2.5 font-bold text-center text-[#B3492F]">Vắng</th>
                         <th className="p-2.5 font-bold text-center">Tỷ lệ chuyên cần</th>
+                        <th className="p-2.5 font-bold text-center">Xác nhận của GVCN</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#D7DCCB]">
                       {schoolReport.classes.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="p-6 text-center text-[#5B6A61] italic">
+                          <td colSpan={9} className="p-6 text-center text-[#5B6A61] italic">
                             Chưa có dữ liệu lớp học trong trường
                           </td>
                         </tr>
@@ -864,6 +987,27 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                                 {c.rate}%
                               </span>
                             </td>
+                            <td className="p-2.5 text-center">
+                              {c.monthlySignoff ? (
+                                <div className="inline-flex flex-col items-center">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[10px]">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                                    GVCN đã xác nhận
+                                  </span>
+                                  <span className="text-[10px] text-[#5B6A61] mt-0.5">
+                                    {format24hDateTime(c.monthlySignoff.signedAt)}
+                                  </span>
+                                </div>
+                              ) : (c.finalizedDaysCount || 0) > 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px]">
+                                  Đã xác nhận {c.finalizedDaysCount}/{c.totalDaysRecorded} buổi
+                                </span>
+                              ) : (
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 font-semibold text-[10px]">
+                                  Chưa xác nhận
+                                </span>
+                              )}
+                            </td>
                           </tr>
                         ))
                       )}
@@ -879,6 +1023,10 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                           <td className="p-2.5 text-center text-[#B3492F]">{schoolReport.totalAbsent}</td>
                           <td className="p-2.5 text-center text-sm font-black text-[#1F3B32]">
                             {schoolReport.schoolRate}%
+                          </td>
+                          <td className="p-2.5 text-center text-xs text-[#245346]">
+                            {schoolReport.classes.filter((c) => Boolean(c.monthlySignoff)).length}/
+                            {schoolReport.classes.length} lớp đã xác nhận
                           </td>
                         </tr>
                       </tfoot>
@@ -975,6 +1123,72 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
           {/* ================= CASE 2: TỪNG LỚP CỤ THỂ ================= */}
           {currentLop !== 'ALL' && classReport && (
             <div className="space-y-4">
+              {/* GVCN One-Click Report Confirmation Card (No signature required) */}
+              <div
+                className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  periodSignoff
+                    ? 'bg-[#E1EEE8] border-[#3E7C6B]/40 text-[#1F3B32]'
+                    : 'bg-white border-[#D7DCCB] text-[#1B241F]'
+                }`}
+              >
+                <div className="flex items-start sm:items-center gap-2.5 text-xs">
+                  <CheckCircle2
+                    className={`w-5 h-5 shrink-0 ${
+                      periodSignoff ? 'text-[#245346]' : 'text-[#5B6A61]'
+                    }`}
+                  />
+                  <div>
+                    {periodSignoff ? (
+                      <div className="font-bold text-[#1F3B32]">
+                        ✓ GVCN Lớp {currentLop} đã xác nhận báo cáo ({getReportModeLabel(reportMode, targetValue)})
+                        <span className="block sm:inline sm:ml-2 font-normal text-[#245346]">
+                          • Thời gian xác nhận: <b>{format24hDateTime(periodSignoff.signedAt)}</b>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="font-semibold text-[#5B6A61]">
+                        <b className="text-[#1B241F]">Xác nhận báo cáo của GVCN Lớp {currentLop}:</b> Chưa xác nhận cho kỳ báo cáo này ({getReportModeLabel(reportMode, targetValue)}).
+                        {!isAdmin && ' Bấm nút bên phải để xác nhận số liệu báo cáo gửi Ban Giám Hiệu & Đoàn trường (không cần ký tên).'}
+                      </div>
+                    )}
+                    {confirmFeedback && (
+                      <div className="text-[11px] font-bold text-[#245346] mt-1">
+                        {confirmFeedback}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {periodSignoff ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleConfirmCurrentReport}
+                        className="px-3 py-1.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        Cập nhật lại xác nhận
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelCurrentReportConfirm}
+                        className="px-2.5 py-1.5 bg-white hover:bg-red-50 text-[#B3492F] border border-[#B3492F]/30 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        Hủy xác nhận
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConfirmCurrentReport}
+                      className="px-4 py-2 bg-[#245346] hover:bg-[#1b3f35] text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      <span>Xác nhận báo cáo của GVCN</span>
+                    </button>
+                  )}
+                </div>
+              </div>
               {/* Class overview stats */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 bg-white border border-[#D7DCCB] rounded-xl text-center shadow-xs">

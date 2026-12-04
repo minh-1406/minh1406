@@ -23,7 +23,6 @@ import {
   syncSchoolSecuritySettings,
   syncClassIndexList,
 } from '../utils/firestoreSync';
-import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface TeacherLockScreenProps {
   onSuccess: (lop: string, isMaster: boolean) => void;
@@ -194,14 +193,6 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
           Khu vực bảo mật chỉ dành riêng cho giáo viên phụ trách lớp. Học sinh không có quyền truy cập.
         </p>
       </div>
-
-      {/* Active School Status & Recovery Connector for Home Screen PWAs */}
-      <SchoolQuickConnect
-        onSchoolConnected={(resolvedSlug) => {
-          setErrorMsg('');
-          setSchoolId(resolvedSlug);
-        }}
-      />
 
       {/* Tabs */}
       <div className="flex bg-[#EEF1E7] p-1 rounded-xl mb-5 border border-[#D7DCCB]">

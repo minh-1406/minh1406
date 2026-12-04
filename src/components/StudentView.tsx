@@ -56,7 +56,6 @@ import {
   extractFullPhotoMetadata,
   evaluatePhotoValidity,
 } from '../utils/exifHelper';
-import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface StudentViewProps {
   selectedLop: string;
@@ -1187,10 +1186,6 @@ export const StudentView: React.FC<StudentViewProps> = ({
         </h2>
 
         <div className="space-y-3.5">
-          {getSchoolId() === 'default' && lopList.length === 0 && (
-            <SchoolQuickConnect />
-          )}
-
           <div>
             <label
               htmlFor="studentLopSelect"

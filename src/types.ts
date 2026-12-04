@@ -105,11 +105,50 @@ export interface AttendanceRecord {
   lockedPenaltyReason?: string;
 }
 
+export interface DailyReportSignoff {
+  isFinalized: boolean;
+  finalizedAt: number;
+  teacherName: string;
+  signatureDataUrl?: string | null;
+  note?: string;
+  summary: {
+    totalStudents: number;
+    presentCount: number;
+    lateCount: number;
+    excusedCount: number;
+    absentCount: number;
+  };
+}
+
+export interface MonthlyReportSignoff {
+  lop: string;
+  monthKey: string; // e.g. "2026-12"
+  signedAt: number;
+  teacherName: string;
+  signatureDataUrl?: string | null;
+  note?: string;
+  summary: {
+    totalStudents: number;
+    totalDaysRecorded: number;
+    finalizedDaysCount: number;
+    presentCount: number;
+    excusedCount: number;
+    absentCount: number;
+    rate: number;
+  };
+}
+
+export interface ClassTeacherProfile {
+  teacherName: string;
+  signatureDataUrl?: string | null;
+}
+
 export interface DayData {
   status: 'open' | 'closed';
   closedAt?: number;
   records: Record<string, AttendanceRecord>; // key is studentId
   deletedAt?: Record<string, number>; // tracks per-student deletions by teacher/admin
+  dailyReportSignoff?: DailyReportSignoff | null;
 }
 
 export type UserRole = 'teacher' | 'student' | 'admin' | 'union';
@@ -129,6 +168,7 @@ export interface StudentReportStats {
 export interface ClassAttendanceReport {
   lop: string;
   totalDaysRecorded: number;
+  finalizedDaysCount?: number;
   students: StudentReportStats[];
 }
 
@@ -136,10 +176,12 @@ export interface ClassSummaryReport {
   lop: string;
   totalStudents: number;
   totalDaysRecorded: number;
+  finalizedDaysCount?: number;
   presentCount: number;
   excusedCount: number;
   absentCount: number;
   rate: number;
+  monthlySignoff?: MonthlyReportSignoff | null;
 }
 
 export interface SchoolAttendanceReport {

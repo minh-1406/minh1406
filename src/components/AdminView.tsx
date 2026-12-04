@@ -754,11 +754,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }, 400);
   };
 
-  // Refresh local view state when date or activeSchoolId changes (App.tsx owns the single subscribeAllSchoolData listener)
+  // Real-time synchronization lifecycle (App.tsx already manages subscribeAllSchoolData for unlocked Admin/Union)
   useEffect(() => {
     refreshData();
 
-    // 1. React to local storage updates within the same browser / tabs (including App.tsx snapshot writes)
+    // React to local storage updates (triggered by App.tsx real-time Firestore listeners or same-browser tabs)
     const handleStorageUpdate = () => {
       refreshData();
     };
@@ -766,7 +766,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     window.addEventListener('app_storage_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    // 2. Fallback periodic local UI refresh heartbeat (zero Firestore reads)
+    // Fallback periodic UI refresh for auto-lock time checks
     const timer = setInterval(() => {
       refreshData();
     }, 3000);
@@ -1267,23 +1267,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   {getDedicatedSchoolUrl()}
                 </code>
               </div>
-              <button
-                type="button"
-                onClick={handleCopySchoolLink}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0"
-              >
-                {copiedSchoolLink ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Đã sao chép Link Trường!</span>
-                  </>
-                ) : (
-                  <>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Sao chép Link gửi GVCN & Học sinh</span>
-                  </>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopySchoolLink}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedSchoolLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đã sao chép Link Trường!</span>
+                    </>
+                  ) : (
+                    <>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Sao chép Link gửi GVCN & Học sinh</span>
+                    </>
+                  )}
+                </button>
+                {activeSchoolId !== 'default' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      localStorage.removeItem(ACTIVE_SCHOOL_STORAGE_KEY);
+                      window.location.replace('/');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white hover:bg-[#EEF1E7] text-[#1F3B32] border border-[#1F3B32] rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0"
+                    title="Quay về giao diện máy chủ mặc định (Hệ thống Điểm Danh GPS chung)"
+                  >
+                    <span>Về giao diện Máy chủ</span>
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           )}
 
@@ -1657,15 +1672,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
                               ({c.rate}%)
                             </span>
                           </div>
-                          <span
-                            className={`inline-block text-[10px] px-2 py-0.5 rounded-full font-bold mt-0.5 ${
-                              c.day.status === 'open'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-stone-200 text-stone-700'
-                            }`}
-                          >
-                            {c.day.status === 'open' ? 'Đang mở' : 'Đã đóng'}
-                          </span>
+                          <div className="flex items-center justify-end gap-1 mt-0.5 flex-wrap">
+                            <span
+                              className={`inline-block text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                c.day.status === 'open'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-stone-200 text-stone-700'
+                              }`}
+                            >
+                              {c.day.status === 'open' ? 'Đang mở' : 'Đã đóng'}
+                            </span>
+                            {c.day.dailyReportSignoff?.isFinalized ? (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-600 text-white"
+                                title={`GVCN đã xác nhận báo cáo lúc ${c.day.dailyReportSignoff.signedAt}`}
+                              >
+                                <CheckCircle2 className="w-2.5 h-2.5" /> Đã xác nhận BC
+                              </span>
+                            ) : (
+                              <span className="inline-block text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800">
+                                Chưa xác nhận BC
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -1703,13 +1732,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
               {/* Header of selected class */}
               <div className="flex justify-between items-start flex-wrap gap-2 pb-3 border-b border-[#D7DCCB]">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="px-2.5 py-1 bg-[#1F3B32] text-[#F4F0E4] text-xs font-extrabold rounded-lg">
                       Chi tiết lớp
                     </span>
                     <h3 className="text-lg font-extrabold text-[#1B241F]">
                       Lớp {currentDetailClass.lop}
                     </h3>
+                    {currentDetailClass.day.dailyReportSignoff?.isFinalized ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-extrabold">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                        GVCN đã xác nhận báo cáo ({currentDetailClass.day.dailyReportSignoff.signedAt})
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold">
+                        GVCN chưa xác nhận báo cáo
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-[#5B6A61] mt-1">
                     Ngày điểm danh: <b>{fmtDateVN(selectedDate)}</b> • Sĩ số: <b>{currentDetailClass.total}</b> học sinh

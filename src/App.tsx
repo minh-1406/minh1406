@@ -128,22 +128,15 @@ export default function App() {
   };
 
   useEffect(() => {
-    // Normalize URL to canonical path-based /s/<schoolId> (preserving role & lop) so Home Screen
-    // shortcuts on iPhone/Android always launch directly into this school without losing query params.
     try {
       const url = new URL(window.location.href);
-      const activeId = getSchoolId();
-      const expectedPath =
-        activeId && activeId !== 'default' ? `/s/${encodeURIComponent(activeId)}` : '/';
-      if (activeId && activeId !== 'default' && url.pathname !== expectedPath) {
+      const querySchool = url.searchParams.get('school');
+      if (querySchool) {
+        const activeId = getSchoolId();
         const nextUrl = buildSchoolUrl(activeId, {
           role: url.searchParams.get('role') || undefined,
           lop: url.searchParams.get('lop') || undefined,
         });
-        if (!url.searchParams.get('school')) {
-          window.location.replace(nextUrl);
-          return;
-        }
         window.history.replaceState({}, '', nextUrl);
       }
     } catch {

@@ -68,15 +68,16 @@ export function buildShortSchoolName(schoolName) {
   const clean = (schoolName || '').trim();
   if (!clean || clean === 'DEFAULT') return 'Điểm Danh';
   const stripped = clean.replace(/^trường\s+/i, '').trim() || clean;
-  if (stripped.length <= 16) return stripped;
-  const words = stripped.split(/\s+/);
+  const withPrefix = /^điểm\s+danh\b/i.test(stripped) ? stripped : `Điểm danh ${stripped}`;
+  if (withPrefix.length <= 36) return withPrefix;
+  const words = withPrefix.split(/\s+/);
   let acc = '';
   for (const w of words) {
     const next = acc ? `${acc} ${w}` : w;
-    if (next.length > 16) break;
+    if (next.length > 36) break;
     acc = next;
   }
-  return acc || stripped.slice(0, 16).trim();
+  return acc || withPrefix.slice(0, 36).trim();
 }
 
 export function getRoleShortLabel(role) {
@@ -142,7 +143,11 @@ export function invalidateSchoolMetaCache(rawSchoolId) {
 export async function fetchSchoolBrandingMeta(rawSchoolId) {
   const schoolId = toSchoolSlug(rawSchoolId) || 'default';
   const fallbackName =
-    schoolId !== 'default' ? schoolId.replace(/_/g, ' ').toUpperCase() : 'DEFAULT';
+    schoolId === 'truong_thpt_phan_dang_luu' || schoolId === 'thpt_phan_dang_luu'
+      ? 'Trường THPT Phan Đăng Lưu'
+      : schoolId !== 'default'
+      ? schoolId.replace(/_/g, ' ').toUpperCase()
+      : 'DEFAULT';
 
   if (schoolId === 'default' || !firebaseConfig) {
     return {
@@ -200,6 +205,10 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
     }
   } catch (err) {
     console.warn(`[branding] Firestore lookup failed for ${schoolId}:`, err);
+  }
+
+  if (cached) {
+    return cached;
   }
 
   return {

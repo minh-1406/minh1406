@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { getUnionPin } from '../utils/storage';
 import { syncSchoolSecuritySettings } from '../utils/firestoreSync';
-import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface UnionLockScreenProps {
   onSuccess: () => void;
@@ -67,9 +66,6 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
           Khu vực giám sát chuyên cần toàn trường dành cho Đoàn trường (Hỗ trợ theo dõi, thống kê, giám sát đơn phép theo phân cấp).
         </p>
       </div>
-
-      {/* Active School Status & Recovery Connector */}
-      <SchoolQuickConnect onSchoolConnected={() => setErrorMsg('')} />
 
       <div className="p-3 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold mb-5 flex items-start gap-2">
         <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#3E7C6B]" />

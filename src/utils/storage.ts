@@ -12,6 +12,7 @@ import {
   SchoolAttendanceReport,
   DetailedAbsenceRecord,
   ClassOperationLog,
+  MonthlyReportSignoff,
 } from '../types';
 
 export function pad(n: number): string {
@@ -104,6 +105,7 @@ export function format24hDateTime(val: number | string | Date | undefined | null
 export const SCHOOL_DISPLAY_NAME_KEY = 'security:schoolDisplayName';
 export const SCHOOL_LOGO_KEY = 'security:schoolLogo';
 export const ACTIVE_SCHOOL_STORAGE_KEY = 'app_active_school_id';
+export const DEFAULT_SCHOOL_ID = 'default';
 
 export function toSchoolSlug(input: string): string {
   return String(input || '')
@@ -145,12 +147,12 @@ function writeSchoolCookie(slug: string): void {
 }
 
 function getSavedActiveSchoolSlug(): string {
-  if (typeof window === 'undefined') return '';
+  if (typeof window === 'undefined') return 'default';
   try {
     const fromLs = localStorage.getItem(ACTIVE_SCHOOL_STORAGE_KEY);
     if (fromLs && fromLs.trim()) {
       const slug = toSchoolSlug(fromLs);
-      if (slug && slug !== 'default') return slug;
+      if (slug) return slug;
     }
   } catch {
     // Ignore storage read errors
@@ -158,9 +160,9 @@ function getSavedActiveSchoolSlug(): string {
   const fromCookie = readSchoolCookie();
   if (fromCookie) {
     const slug = toSchoolSlug(fromCookie);
-    if (slug && slug !== 'default') return slug;
+    if (slug) return slug;
   }
-  return '';
+  return 'default';
 }
 
 function persistActiveSchoolSlug(slug: string): void {
@@ -185,7 +187,7 @@ export function buildSchoolUrl(
 ): string {
   const origin =
     typeof window !== 'undefined' ? window.location.origin : '';
-  const slug = toSchoolSlug(schoolId);
+  const slug = toSchoolSlug(schoolId) || 'default';
   const pathPart = slug && slug !== 'default' ? `/s/${encodeURIComponent(slug)}` : '/';
   const params = new URLSearchParams();
   if (opts?.role) {
@@ -201,7 +203,6 @@ export function buildSchoolUrl(
 export function extractSchoolSlugFromInput(rawInput: string): string {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return '';
-  // If user pasted a full school link (/s/<slug> or ?school=<slug>)
   try {
     if (
       /^https?:\/\//i.test(trimmed) ||
@@ -255,12 +256,12 @@ export function setActiveSchoolId(rawSlug: string): string {
 export function getSchoolId(): string {
   if (typeof window === 'undefined') return 'default';
 
-  // 1. Path-based /s/<schoolId> (never stripped by iOS Safari or Android launchers!)
+  // 1. Path-based /s/<schoolId>
   const pathMatch = window.location.pathname.match(/^\/s\/([^/]+)/i);
   if (pathMatch && pathMatch[1]) {
     try {
       const slug = toSchoolSlug(decodeURIComponent(pathMatch[1]));
-      if (slug) {
+      if (slug && slug !== 'default') {
         persistActiveSchoolSlug(slug);
         return slug;
       }
@@ -274,13 +275,17 @@ export function getSchoolId(): string {
   const s = params.get('school');
   if (s !== null && s.trim()) {
     const slug = toSchoolSlug(s);
-    if (slug) {
+    if (slug && slug !== 'default') {
       persistActiveSchoolSlug(slug);
       return slug;
     }
+    if (slug === 'default') {
+      persistActiveSchoolSlug('default');
+      return 'default';
+    }
   }
 
-  // 3. Server-injected initial school ID
+  // 3. Server-injected initial school ID (when on /s/<schoolId>)
   const serverInjected = (window as unknown as { __INITIAL_SCHOOL_ID__?: string })
     .__INITIAL_SCHOOL_ID__;
   if (serverInjected) {
@@ -291,11 +296,18 @@ export function getSchoolId(): string {
     }
   }
 
-  // 4. Saved active school fallback for older Home Screen shortcuts launched at /
-  const savedSlug = getSavedActiveSchoolSlug();
-  if (savedSlug) {
-    return savedSlug;
+  // 4. Only use saved active school slug when launched as a standalone Home Screen PWA at /
+  const isStandalone =
+    (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches) ||
+    Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
+  if (isStandalone) {
+    const savedSlug = getSavedActiveSchoolSlug();
+    if (savedSlug && savedSlug !== 'default') {
+      return savedSlug;
+    }
   }
+
   return 'default';
 }
 
@@ -318,24 +330,22 @@ function getServerInjectedBranding(): InitialSchoolBrandingPayload | null {
 
 export function getSchoolName(): string {
   if (typeof window === 'undefined') return 'DEFAULT';
+  const schoolId = getSchoolId();
+  if (schoolId === 'default') {
+    return 'DEFAULT';
+  }
   const customName = sGet<string>(SCHOOL_DISPLAY_NAME_KEY, '');
-  if (customName && customName.trim()) {
+  if (customName && customName.trim() && customName.trim() !== 'DEFAULT') {
     return customName.trim();
   }
   const serverBranding = getServerInjectedBranding();
   if (serverBranding?.displayName && serverBranding.displayName !== 'DEFAULT') {
     return serverBranding.displayName;
   }
-  const params = new URLSearchParams(window.location.search);
-  const s = params.get('school');
-  if (s && s.trim()) {
-    return s.trim().replace(/_/g, ' ').toUpperCase();
+  if (schoolId === 'truong_thpt_phan_dang_luu' || schoolId === 'thpt_phan_dang_luu') {
+    return 'Trường THPT Phan Đăng Lưu';
   }
-  const schoolId = getSchoolId();
-  if (schoolId !== 'default') {
-    return schoolId.replace(/_/g, ' ').toUpperCase();
-  }
-  return 'DEFAULT';
+  return schoolId.replace(/_/g, ' ').toUpperCase();
 }
 
 export function setSchoolDisplayName(name: string): boolean {
@@ -346,21 +356,26 @@ export function setSchoolDisplayName(name: string): boolean {
 
 export function getSchoolLogo(): string {
   if (typeof window === 'undefined') return '';
+  if (getSchoolId() === 'default') return '';
   return sGet<string>(SCHOOL_LOGO_KEY, '') || '';
 }
 
 /**
- * Display-ready custom school logo: returns stored data URL if synced locally, or the
- * server-injected HTTPS PNG URL on cold Home Screen launches (zero flash of system logo).
- * Returns '' when the school uses the default system logo.
+ * Display-ready custom school logo: returns stored data URL if synced locally,
+ * or falls back to the server-injected HTTPS PNG URL.
  */
 export function getDisplaySchoolLogo(): string {
   if (typeof window === 'undefined') return '';
+  const schoolId = getSchoolId();
+  if (schoolId === 'default') return '';
   const stored = getSchoolLogo();
   if (stored) return stored;
   const serverBranding = getServerInjectedBranding();
   if (serverBranding?.hasCustomLogo && serverBranding.logoUrl) {
     return serverBranding.logoUrl;
+  }
+  if (schoolId === 'truong_thpt_phan_dang_luu' || schoolId === 'thpt_phan_dang_luu') {
+    return '/pdl-logo.png';
   }
   return '';
 }
@@ -374,17 +389,20 @@ export function sGet<T>(key: string, defaultValue: T): T {
     const schoolId = getSchoolId();
     const scopedKey = `sc_${schoolId}:${key}`;
     const raw = localStorage.getItem(scopedKey);
-    if (raw === null) {
-      // Strictly isolate non-default schools: never read unscoped legacy keys
-      if (schoolId === 'default') {
-        const legacyRaw = localStorage.getItem(key);
-        if (legacyRaw !== null) return JSON.parse(legacyRaw) as T;
-      }
-      return defaultValue;
+    if (raw !== null) {
+      return JSON.parse(raw) as T;
     }
-    return JSON.parse(raw) as T;
+
+    // Legacy fallback ONLY for default workspace (never bleed into isolated schools)
+    if (schoolId === 'default') {
+      const legacyRaw = localStorage.getItem(key);
+      if (legacyRaw !== null) {
+        return JSON.parse(legacyRaw) as T;
+      }
+    }
+    return defaultValue;
   } catch (e) {
-    console.error('sGet error for key:', key, e);
+    console.warn('sGet error for key:', key, e);
     return defaultValue;
   }
 }
@@ -398,7 +416,7 @@ export function sSet<T>(key: string, value: T): boolean {
     }
     return true;
   } catch (e) {
-    console.error('sSet error for key:', key, e);
+    console.warn('sSet error for key:', key, e);
     return false;
   }
 }
@@ -406,7 +424,8 @@ export function sSet<T>(key: string, value: T): boolean {
 export const ROSTER_LIST_KEY = 'rosters:list';
 
 export function getLopList(): string[] {
-  return sGet<string[]>(ROSTER_LIST_KEY, []);
+  const list = sGet<string[]>(ROSTER_LIST_KEY, []);
+  return Array.isArray(list) ? list : [];
 }
 
 export function ensureLopInList(lop: string): void {
@@ -1074,6 +1093,70 @@ export function getReportModeLabel(mode: ReportMode, targetValue: string): strin
   return targetValue;
 }
 
+export function getClassReportConfirmationsMap(lop: string): Record<string, MonthlyReportSignoff> {
+  if (!lop) return {};
+  return sGet<Record<string, MonthlyReportSignoff>>('reportConfirmations:' + lopSlug(lop), {});
+}
+
+export function getPeriodReportConfirmation(
+  lop: string,
+  mode: ReportMode,
+  targetValue: string
+): MonthlyReportSignoff | null {
+  if (!lop || !targetValue) return null;
+  if (mode === 'day') {
+    const day = getDayData(lop, targetValue);
+    if (day?.dailyReportSignoff?.isFinalized) {
+      const s = day.dailyReportSignoff;
+      const total = s.summary?.totalStudents || getRoster(lop).length;
+      const present = s.summary?.presentCount ?? 0;
+      return {
+        lop,
+        monthKey: `day:${targetValue}`,
+        signedAt: s.finalizedAt,
+        teacherName: s.teacherName || `GVCN Lớp ${lop}`,
+        note: s.note,
+        summary: {
+          totalStudents: total,
+          totalDaysRecorded: 1,
+          finalizedDaysCount: 1,
+          presentCount: present,
+          excusedCount: s.summary?.excusedCount ?? 0,
+          absentCount: s.summary?.absentCount ?? 0,
+          rate: total > 0 ? Math.round((present / total) * 100) : 0,
+        },
+      };
+    }
+  }
+  const map = getClassReportConfirmationsMap(lop);
+  return map[`${mode}:${targetValue}`] || (mode === 'month' ? map[targetValue] || null : null);
+}
+
+export function setPeriodReportConfirmation(
+  lop: string,
+  mode: ReportMode,
+  targetValue: string,
+  signoff: MonthlyReportSignoff | null
+): Record<string, MonthlyReportSignoff> {
+  if (!lop || !targetValue) return {};
+  const slug = lopSlug(lop);
+  const map = { ...getClassReportConfirmationsMap(lop) };
+  const key = `${mode}:${targetValue}`;
+  if (signoff) {
+    map[key] = signoff;
+    if (mode === 'month') {
+      map[targetValue] = signoff;
+    }
+  } else {
+    delete map[key];
+    if (mode === 'month') {
+      delete map[targetValue];
+    }
+  }
+  sSet('reportConfirmations:' + slug, map);
+  return map;
+}
+
 export function getAttendanceReport(
   lop: string,
   mode: ReportMode,
@@ -1083,7 +1166,11 @@ export function getAttendanceReport(
   const slug = lopSlug(lop);
   const prefix = `sc_${getSchoolId()}:day:${slug}:`;
 
-  const dayRecordsList: { date: string; records: Record<string, { status: string }> }[] = [];
+  const dayRecordsList: {
+    date: string;
+    records: Record<string, { status: string }>;
+    isFinalized: boolean;
+  }[] = [];
 
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -1093,7 +1180,11 @@ export function getAttendanceReport(
         if (isDateInReportRange(dateStr, mode, targetValue)) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
-            dayRecordsList.push({ date: dateStr, records: dayData.records });
+            dayRecordsList.push({
+              date: dateStr,
+              records: dayData.records,
+              isFinalized: Boolean(dayData.dailyReportSignoff?.isFinalized),
+            });
           }
         }
       }
@@ -1103,6 +1194,7 @@ export function getAttendanceReport(
   }
 
   const totalDays = dayRecordsList.length;
+  const finalizedDaysCount = dayRecordsList.filter((d) => d.isFinalized).length;
 
   const statsMap: Record<string, { present: number; excused: number; absent: number }> = {};
   roster.forEach((s) => {
@@ -1113,7 +1205,7 @@ export function getAttendanceReport(
     roster.forEach((s) => {
       const rec = d.records[s.id];
       const st = rec?.status || 'none';
-      if (st === 'present') {
+      if (st === 'present' || st === 'late') {
         statsMap[s.id].present++;
       } else if (['excused_pending', 'excused_approved', 'excused_rejected'].includes(st)) {
         statsMap[s.id].excused++;
@@ -1141,6 +1233,7 @@ export function getAttendanceReport(
   return {
     lop,
     totalDaysRecorded: totalDays,
+    finalizedDaysCount,
     students: studentsStats,
   };
 }
@@ -1239,10 +1332,12 @@ export function getSchoolAttendanceReport(
       lop,
       totalStudents: numStudents,
       totalDaysRecorded: classReport.totalDaysRecorded,
+      finalizedDaysCount: classReport.finalizedDaysCount || 0,
       presentCount: classPresent,
       excusedCount: classExcused,
       absentCount: classAbsent,
       rate,
+      monthlySignoff: getPeriodReportConfirmation(lop, mode, targetValue),
     });
   });
 

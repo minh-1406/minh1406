@@ -1,10 +1,27 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "functions": {
-    "api/*.ts": {
-      "includeFiles": "{dist/index.html,dist/*.png,public/*.png,firebase-applet-config.json,server/branding.mjs}"
+    "api/ssr.ts": {
+      "includeFiles": "{dist/index.html,firebase-applet-config.json}"
+    },
+    "api/school-manifest.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/school-icon.ts": {
+      "includeFiles": "{firebase-applet-config.json,public/**}"
     }
   },
   "rewrites": [
+    {
+      "source": "/school-manifest.webmanifest",
+      "destination": "/api/school-manifest"
+    },
+    {
+      "source": "/api/school-manifest.webmanifest",
+      "destination": "/api/school-manifest"
+    },
     {
       "source": "/api/school-icon/:schoolId/:file",
       "destination": "/api/school-icon?schoolId=:schoolId&file=:file"
@@ -14,44 +31,12 @@
       "destination": "/api/school-cache-invalidate"
     },
     {
-      "source": "/api/school-manifest.webmanifest",
-      "destination": "/api/school-manifest"
-    },
-    {
-      "source": "/school-manifest.webmanifest",
-      "destination": "/api/school-manifest"
-    },
-    {
-      "source": "/manifest.webmanifest",
-      "has": [
-        {
-          "type": "query",
-          "key": "school"
-        }
-      ],
-      "destination": "/api/school-manifest"
-    },
-    {
-      "source": "/s/:schoolId",
-      "destination": "/api/ssr?schoolPath=:schoolId"
-    },
-    {
-      "source": "/s/:schoolId/:rest*",
-      "destination": "/api/ssr?schoolPath=:schoolId"
+      "source": "/s/:schoolPath*",
+      "destination": "/api/ssr?schoolPath=:schoolPath*"
     },
     {
       "source": "/",
-      "has": [
-        {
-          "type": "query",
-          "key": "school"
-        }
-      ],
       "destination": "/api/ssr"
-    },
-    {
-      "source": "/((?!api/|assets/|.*\\..*).*)",
-      "destination": "/index.html"
     }
   ]
 }

@@ -505,6 +505,72 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     showFeedback(`Đã mở lại điểm danh ngày ${fmtDateVN(selectedDate)}.`);
   };
 
+  // Confirm daily report by GVCN (one-click, no signature needed)
+  const handleConfirmDailyReport = () => {
+    if (!selectedLop || !selectedDate) return;
+    const freshDay = getDayData(selectedLop, selectedDate);
+    const totalStudents = roster.length;
+    const pCount = roster.filter((s) => {
+      const st = freshDay.records[s.id]?.status;
+      return st === 'present' || st === 'late';
+    }).length;
+    const lCount = roster.filter((s) => freshDay.records[s.id]?.status === 'late').length;
+    const eCount = roster.filter((s) =>
+      ['excused_pending', 'excused_approved', 'excused_rejected'].includes(
+        freshDay.records[s.id]?.status || ''
+      )
+    ).length;
+    const aCount = roster.filter((s) => {
+      const rec = freshDay.records[s.id];
+      if (!rec || rec.status === 'none') return true;
+      return rec.status === 'absent';
+    }).length;
+
+    const now = Date.now();
+    freshDay.dailyReportSignoff = {
+      isFinalized: true,
+      finalizedAt: now,
+      teacherName: `GVCN Lớp ${selectedLop}`,
+      summary: {
+        totalStudents,
+        presentCount: pCount,
+        lateCount: lCount,
+        excusedCount: eCount,
+        absentCount: aCount,
+      },
+    };
+
+    setDayData(selectedLop, selectedDate, freshDay);
+    syncSaveDayData(selectedLop, selectedDate, freshDay);
+    syncAppendClassLog(selectedLop, {
+      actorRole: 'gvcn',
+      actorName: `GVCN Lớp ${selectedLop}`,
+      actorId: 'GVCN',
+      actionTitle: `GVCN xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}`,
+      details: `Đã xác nhận báo cáo điểm danh lớp ${selectedLop} ngày ${fmtDateVN(selectedDate)} (Có mặt: ${pCount}/${totalStudents}, Có phép: ${eCount}, Vắng: ${aCount})`,
+    });
+    setDayDataState({ ...freshDay });
+    showFeedback(`Đã xác nhận báo cáo điểm danh lớp ${selectedLop} ngày ${fmtDateVN(selectedDate)} gửi BGH & Đoàn trường!`);
+  };
+
+  // Cancel daily report confirmation
+  const handleCancelDailyReportConfirm = () => {
+    if (!selectedLop || !selectedDate) return;
+    const freshDay = getDayData(selectedLop, selectedDate);
+    delete freshDay.dailyReportSignoff;
+    setDayData(selectedLop, selectedDate, freshDay);
+    syncSaveDayData(selectedLop, selectedDate, freshDay);
+    syncAppendClassLog(selectedLop, {
+      actorRole: 'gvcn',
+      actorName: `GVCN Lớp ${selectedLop}`,
+      actorId: 'GVCN',
+      actionTitle: `GVCN hủy xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}`,
+      details: `Đã hủy trạng thái xác nhận báo cáo ngày ${fmtDateVN(selectedDate)} để điều chỉnh thêm`,
+    });
+    setDayDataState({ ...freshDay });
+    showFeedback(`Đã hủy xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}.`);
+  };
+
   // Export CSV report
   const handleExportCSV = () => {
     if (!selectedLop || roster.length === 0) {
@@ -681,16 +747,20 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
         <div class="footer">
           <div>
-            <p><b>Giáo viên bộ môn / Chủ nhiệm</b></p>
-            <br><br><br>
-            <p>(Ký và ghi rõ họ tên)</p>
+            <p><b>Giáo viên chủ nhiệm Lớp ${selectedLop}</b></p>
+            ${
+              dayData.dailyReportSignoff?.isFinalized
+                ? `<div style="margin-top: 10px; padding: 8px 12px; border: 1.5px solid #245346; background: #E1EEE8; color: #245346; border-radius: 8px; font-weight: bold; font-size: 12px;">
+                    ✓ ĐÃ XÁC NHẬN BÁO CÁO<br/>
+                    <span style="font-weight: normal; font-size: 11px;">Thời gian: ${format24hDateTime(dayData.dailyReportSignoff.finalizedAt)}</span>
+                  </div>`
+                : `<p style="color: #6B7280; font-style: italic; margin-top: 24px;">(Chưa bấm xác nhận báo cáo trên hệ thống)</p>`
+            }
           </div>
           <div>
             <p style="font-size: 11px; color: #5B6A61;">Xuất lúc: ${exportedAtText}</p>
             <p><i>Ngày ..... tháng ..... năm 20...</i></p>
             <p><b>Xác nhận của nhà trường</b></p>
-            <br><br><br>
-            <p>(Ký tên và đóng dấu)</p>
           </div>
         </div>
 
@@ -2490,6 +2560,24 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   <BarChart3 className="w-4 h-4" />
                   <span>Báo cáo</span>
                 </button>
+                <button
+                  id="btnConfirmDailyReport"
+                  type="button"
+                  onClick={handleConfirmDailyReport}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer ${
+                    dayData.dailyReportSignoff?.isFinalized
+                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-400/40'
+                      : 'bg-[#245346] hover:bg-[#1b3f35] text-white'
+                  }`}
+                  title="Bấm xác nhận số liệu báo cáo điểm danh của lớp gửi Ban Giám Hiệu và Đoàn trường (không cần ký tên)"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {dayData.dailyReportSignoff?.isFinalized
+                      ? 'Đã xác nhận báo cáo'
+                      : 'Xác nhận báo cáo'}
+                  </span>
+                </button>
                 {!isAutoLocked && (
                   dayData.status === 'open' ? (
                     <button
@@ -2518,10 +2606,72 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
             {/* Status Banner */}
             <div
-              className={`p-3 rounded-xl text-xs sm:text-sm font-semibold mb-4 flex items-center gap-2.5 ${bannerClass}`}
+              className={`p-3 rounded-xl text-xs sm:text-sm font-semibold mb-3 flex items-center gap-2.5 ${bannerClass}`}
             >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{bannerText}</span>
+            </div>
+
+            {/* GVCN Daily Report Confirmation Status Banner */}
+            <div
+              className={`p-3 rounded-xl text-xs sm:text-sm mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border ${
+                dayData.dailyReportSignoff?.isFinalized
+                  ? 'bg-[#E1EEE8] text-[#1F3B32] border-[#3E7C6B]/40'
+                  : 'bg-[#FAF9F5] text-[#5B6A61] border-[#D7DCCB]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2
+                  className={`w-4 h-4 shrink-0 ${
+                    dayData.dailyReportSignoff?.isFinalized ? 'text-[#245346]' : 'text-[#5B6A61]'
+                  }`}
+                />
+                {dayData.dailyReportSignoff?.isFinalized ? (
+                  <span>
+                    <b>GVCN đã xác nhận báo cáo ngày {fmtDateVN(selectedDate)}</b> lúc{' '}
+                    <b>{format24hDateTime(dayData.dailyReportSignoff.finalizedAt)}</b> (Có mặt:{' '}
+                    <b>
+                      {dayData.dailyReportSignoff.summary.presentCount}/
+                      {dayData.dailyReportSignoff.summary.totalStudents}
+                    </b>
+                    , Có phép: <b>{dayData.dailyReportSignoff.summary.excusedCount}</b>, Vắng:{' '}
+                    <b>{dayData.dailyReportSignoff.summary.absentCount}</b>)
+                  </span>
+                ) : (
+                  <span>
+                    <b>Trạng thái báo cáo ngày {fmtDateVN(selectedDate)}:</b> Chưa xác nhận báo cáo. Sau khi kiểm tra xong điểm danh, GVCN bấm nút <b>&quot;Xác nhận báo cáo&quot;</b> để chốt số liệu gửi BGH &amp; Đoàn trường.
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {dayData.dailyReportSignoff?.isFinalized ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDailyReport}
+                      className="px-3 py-1.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Cập nhật lại xác nhận
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelDailyReportConfirm}
+                      className="px-2.5 py-1.5 bg-white hover:bg-red-50 text-[#B3492F] border border-[#B3492F]/30 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Hủy xác nhận
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConfirmDailyReport}
+                    className="px-3.5 py-1.5 bg-[#245346] hover:bg-[#1b3f35] text-white rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Bấm xác nhận báo cáo ngày</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Auto Notification Alert Banner for Unexcused Absents after time window */}

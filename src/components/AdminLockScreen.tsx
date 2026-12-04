@@ -9,9 +9,8 @@ import {
   Building2,
   Loader2,
 } from 'lucide-react';
-import { getMasterPin, getSchoolId } from '../utils/storage';
+import { getMasterPin } from '../utils/storage';
 import { syncSchoolSecuritySettings } from '../utils/firestoreSync';
-import { SchoolQuickConnect } from './SchoolQuickConnect';
 
 interface AdminLockScreenProps {
   onSuccess: () => void;
@@ -46,11 +45,7 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
       if (cleanPin === currentMasterPin) {
         onSuccess();
       } else {
-        setErrorMsg(
-          getSchoolId() === 'default'
-            ? 'Mã PIN không chính xác (hiện đang ở không gian Mặc định). Nếu trường bạn có Link riêng, hãy dán vào khung phía trên trước khi đăng nhập.'
-            : 'Mã PIN Quản trị hệ thống không chính xác! Vui lòng thử lại.'
-        );
+        setErrorMsg('Mã PIN Quản trị hệ thống không chính xác! Vui lòng thử lại.');
       }
     } finally {
       setIsVerifying(false);
@@ -71,9 +66,6 @@ export const AdminLockScreen: React.FC<AdminLockScreenProps> = ({
           Khu vực dành cho Ban Giám Hiệu / Quản trị viên để giám sát, theo dõi số liệu điểm danh của tất cả các lớp trong toàn trường.
         </p>
       </div>
-
-      {/* Active School Status & Recovery Connector */}
-      <SchoolQuickConnect onSchoolConnected={() => setErrorMsg('')} />
 
       <div className="p-3 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold mb-5 flex items-start gap-2">
         <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#3E7C6B]" />
