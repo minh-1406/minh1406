@@ -123,6 +123,24 @@ async function startServer() {
       appType: 'custom',
     });
 
+    app.use(
+      express.static(path.resolve(__dirname, 'public'), {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (/\.docx$/i.test(filePath)) {
+            res.setHeader(
+              'Content-Type',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            );
+            res.setHeader(
+              'Content-Disposition',
+              `attachment; filename="${path.basename(filePath)}"`
+            );
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.use(vite.middlewares);
 
     app.get('*', async (req: Request, res: Response, next) => {
@@ -130,7 +148,7 @@ async function startServer() {
         const url = req.originalUrl;
         if (
           url.startsWith('/api/') ||
-          /\.(js|mjs|cjs|ts|tsx|css|png|jpg|jpeg|svg|ico|webp|woff|woff2|map|json|webmanifest)(\?|$)/i.test(
+          /\.(js|mjs|cjs|ts|tsx|css|png|jpg|jpeg|svg|ico|webp|woff|woff2|map|json|webmanifest|docx|doc|pdf|xlsx|csv)(\?|$)/i.test(
             url
           )
         ) {
@@ -161,11 +179,33 @@ async function startServer() {
     app.use(
       express.static(distDir, {
         index: false,
+        setHeaders: (res, filePath) => {
+          if (/\.docx$/i.test(filePath)) {
+            res.setHeader(
+              'Content-Type',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            );
+            res.setHeader(
+              'Content-Disposition',
+              `attachment; filename="${path.basename(filePath)}"`
+            );
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
       })
     );
 
-    app.get('*', async (req: Request, res: Response) => {
+    app.get('*', async (req: Request, res: Response, next) => {
       try {
+        if (
+          req.originalUrl.startsWith('/api/') ||
+          /\.(js|mjs|cjs|ts|tsx|css|png|jpg|jpeg|svg|ico|webp|woff|woff2|map|json|webmanifest|docx|doc|pdf|xlsx|csv)(\?|$)/i.test(
+            req.originalUrl
+          )
+        ) {
+          next();
+          return;
+        }
         let html = fs.readFileSync(indexHtmlPath, 'utf-8');
         const { schoolId, role, lop } = extractSchoolParamsFromUrl(req.originalUrl);
         if (schoolId !== 'default') {

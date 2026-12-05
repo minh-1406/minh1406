@@ -87,6 +87,7 @@ import { SpecialMonitoringSection } from './SpecialMonitoringSection';
 
 interface TeacherViewProps {
   selectedLop: string;
+  lockedLop?: string;
   setSelectedLop: (lop: string) => void;
   onOpenLightbox: (src: any) => void;
   teacherAuth: TeacherAuthState;
@@ -96,6 +97,7 @@ interface TeacherViewProps {
 
 export const TeacherView: React.FC<TeacherViewProps> = ({
   selectedLop,
+  lockedLop,
   setSelectedLop,
   onOpenLightbox,
   teacherAuth,
@@ -1731,7 +1733,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     deleteLop(target);
     syncDeleteLop(target);
     setShowDeleteConfirm(false);
-    setSelectedLop('');
+    if (lockedLop) {
+      onLockTeacher();
+    } else {
+      setSelectedLop('');
+    }
     showFeedback(
       `Đã xóa vĩnh viễn lớp "${target}". Bạn có thể tạo lại lớp này bất cứ lúc nào.`
     );
@@ -1862,19 +1868,21 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
             </button>
           )}
 
-          <button
-            id="btnTopCreateClass"
-            type="button"
-            onClick={() => {
-              setShowCreateClassModal(true);
-              setCreateErrorMsg('');
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-2xs"
-            title="Tạo lớp học mới"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Tạo lớp mới</span>
-          </button>
+          {!lockedLop && (
+            <button
+              id="btnTopCreateClass"
+              type="button"
+              onClick={() => {
+                setShowCreateClassModal(true);
+                setCreateErrorMsg('');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-2xs"
+              title="Tạo lớp học mới"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tạo lớp mới</span>
+            </button>
+          )}
 
           {selectedLop && (
             <button
@@ -1894,10 +1902,10 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
             type="button"
             onClick={onLockTeacher}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#2A4D42] hover:bg-[#1E3B32] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer border border-emerald-600/30"
-            title="Đăng xuất hoặc đổi lớp phụ trách"
+            title={lockedLop ? 'Đăng xuất & khóa giao diện giáo viên' : 'Đăng xuất hoặc đổi lớp phụ trách'}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Đổi lớp / Đăng xuất</span>
+            <span>{lockedLop ? 'Đăng xuất / Khóa' : 'Đổi lớp / Đăng xuất'}</span>
           </button>
         </div>
       </div>

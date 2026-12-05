@@ -28,6 +28,7 @@ interface TeacherLockScreenProps {
   onSuccess: (lop: string, isMaster: boolean) => void;
   onCancel: () => void;
   targetLop?: string;
+  lockedLop?: string;
   isLockedPortal?: boolean;
 }
 
@@ -35,6 +36,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   onSuccess,
   onCancel,
   targetLop,
+  lockedLop,
   isLockedPortal = false,
 }) => {
   const [schoolId, setSchoolId] = useState<string>(() => getSchoolId());
@@ -45,7 +47,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
 
   // Login form
   const [selectedLop, setSelectedLop] = useState<string>(
-    targetLop || getLopList()[0] || ''
+    lockedLop || targetLop || getLopList()[0] || ''
   );
   const [pin, setPin] = useState<string>('');
   const [showPin, setShowPin] = useState<boolean>(false);
@@ -66,10 +68,12 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       ]);
       const latestList = classes.length > 0 ? classes : getLopList();
       setLopList(latestList);
-      const matchedTarget = targetLop
-        ? latestList.find((l) => l.toLowerCase() === targetLop.trim().toLowerCase()) || ''
+      const effectiveTarget = lockedLop || targetLop || '';
+      const matchedTarget = effectiveTarget
+        ? latestList.find((l) => l.toLowerCase() === effectiveTarget.trim().toLowerCase()) || ''
         : '';
       setSelectedLop((prev) => {
+        if (lockedLop) return matchedTarget || lockedLop;
         if (matchedTarget) return matchedTarget;
         if (prev && latestList.includes(prev)) return prev;
         return latestList[0] || '';
@@ -77,7 +81,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     } finally {
       setIsSyncingClasses(false);
     }
-  }, [targetLop]);
+  }, [targetLop, lockedLop]);
 
   useEffect(() => {
     loadSchoolClassesAndSecurity();
@@ -90,6 +94,10 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       const list = getLopList();
       setLopList(list);
       setSelectedLop((prev) => {
+        if (lockedLop) {
+          const matched = list.find((l) => l.toLowerCase() === lockedLop.trim().toLowerCase());
+          return matched || lockedLop;
+        }
         if (list.length === 0) return '';
         if (prev && list.includes(prev)) return prev;
         if (targetLop && list.includes(targetLop)) return targetLop;
@@ -100,7 +108,7 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
     };
-  }, [targetLop]);
+  }, [targetLop, lockedLop]);
 
   useEffect(() => {
     if (selectedLop) {
@@ -195,36 +203,38 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="flex bg-[#EEF1E7] p-1 rounded-xl mb-5 border border-[#D7DCCB]">
-        <button
-          type="button"
-          onClick={() => {
-            setMode('login');
-            setErrorMsg('');
-          }}
-          className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
-            mode === 'login'
-              ? 'bg-[#1F3B32] text-[#F4F0E4] shadow-xs'
-              : 'text-[#5B6A61] hover:text-[#1B241F]'
-          }`}
-        >
-          Đăng nhập lớp
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setMode('create');
-            setErrorMsg('');
-          }}
-          className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
-            mode === 'create'
-              ? 'bg-[#1F3B32] text-[#F4F0E4] shadow-xs'
-              : 'text-[#5B6A61] hover:text-[#1B241F]'
-          }`}
-        >
-          Tạo lớp mới &amp; Đặt PIN
-        </button>
-      </div>
+      {!lockedLop && (
+        <div className="flex bg-[#EEF1E7] p-1 rounded-xl mb-5 border border-[#D7DCCB]">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setErrorMsg('');
+            }}
+            className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
+              mode === 'login'
+                ? 'bg-[#1F3B32] text-[#F4F0E4] shadow-xs'
+                : 'text-[#5B6A61] hover:text-[#1B241F]'
+            }`}
+          >
+            Đăng nhập lớp
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('create');
+              setErrorMsg('');
+            }}
+            className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
+              mode === 'create'
+                ? 'bg-[#1F3B32] text-[#F4F0E4] shadow-xs'
+                : 'text-[#5B6A61] hover:text-[#1B241F]'
+            }`}
+          >
+            Tạo lớp mới &amp; Đặt PIN
+          </button>
+        </div>
+      )}
 
       {/* Error Message */}
       {errorMsg && (
@@ -234,9 +244,28 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
         </div>
       )}
 
-      {mode === 'login' ? (
+      {mode === 'login' || lockedLop ? (
         <form onSubmit={handleLogin} className="space-y-4">
-          {isSyncingClasses && lopList.length === 0 ? (
+          {lockedLop ? (
+            <div>
+              <label
+                htmlFor="authClassLocked"
+                className="block text-xs font-bold text-[#1B241F] uppercase tracking-wider mb-1.5"
+              >
+                Lớp phụ trách
+              </label>
+              <div
+                id="authClassLocked"
+                className="w-full bg-[#EEF1E7] border-[1.5px] border-[#3E7C6B]/40 rounded-xl px-3.5 py-2.5 text-sm text-[#1F3B32] font-extrabold flex items-center justify-between gap-2"
+              >
+                <span>Lớp {selectedLop || lockedLop}</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#245346] bg-white/80 px-2 py-0.5 rounded-md border border-[#3E7C6B]/30 shrink-0">
+                  <Lock className="w-3 h-3" />
+                  <span>Cố định theo Link/QR</span>
+                </span>
+              </div>
+            </div>
+          ) : isSyncingClasses && lopList.length === 0 ? (
             <div className="p-3.5 bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30 rounded-xl text-xs font-semibold flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[#3E7C6B]" />
               <span>Đang tải danh sách lớp từ máy chủ...</span>

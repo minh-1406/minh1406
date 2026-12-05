@@ -35,6 +35,7 @@ interface RoleLinksModalProps {
   onClose: () => void;
   currentRole: UserRole;
   selectedLop?: string;
+  lockedLop?: string;
 }
 
 interface RoleConfigItem {
@@ -143,10 +144,11 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   onClose,
   currentRole,
   selectedLop,
+  lockedLop,
 }) => {
   const [activeTab, setActiveTab] = useState<'single' | 'bulk'>('single');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [filterClass, setFilterClass] = useState<string>(selectedLop || '');
+  const [filterClass, setFilterClass] = useState<string>(lockedLop || selectedLop || '');
   const [bulkScope, setBulkScope] = useState<BulkFilterType>('both');
 
   // Generated base64 QR images for single view
@@ -213,10 +215,13 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   );
 
   useEffect(() => {
-    if (selectedLop) {
+    if (lockedLop) {
+      setFilterClass(lockedLop);
+      setActiveTab('single');
+    } else if (selectedLop) {
       setFilterClass(selectedLop);
     }
-  }, [selectedLop]);
+  }, [selectedLop, lockedLop]);
 
   // Generate QR codes for single view whenever modal opens or filterClass changes
   useEffect(() => {
@@ -791,43 +796,55 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
             }`}
           >
             <QrCode className="w-4 h-4" />
-            <span>Từng Bộ Phận / Chọn 1 Lớp</span>
+            <span>{lockedLop ? `Link & Mã QR Lớp ${lockedLop}` : 'Từng Bộ Phận / Chọn 1 Lớp'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('bulk')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border ${
-              activeTab === 'bulk'
-                ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-xs'
-                : 'bg-white text-[#1F3B32] border-[#D7DCCB] hover:bg-[#EEF1E7]'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>Tải Tổng Hợp Tất Cả Các Lớp ({classes.length} lớp)</span>
-          </button>
+          {!lockedLop && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('bulk')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer border ${
+                activeTab === 'bulk'
+                  ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-xs'
+                  : 'bg-white text-[#1F3B32] border-[#D7DCCB] hover:bg-[#EEF1E7]'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>Tải Tổng Hợp Tất Cả Các Lớp ({classes.length} lớp)</span>
+            </button>
+          )}
         </div>
 
-        {activeTab === 'single' ? (
+        {activeTab === 'single' || lockedLop ? (
           <>
             {/* Class pre-select option */}
             <div className="bg-[#EEF1E7] border border-[#1F3B32]/20 rounded-xl p-3.5 mb-5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#1F3B32]">
                 <School className="w-4 h-4 text-[#245346]" />
-                <span>Chọn sẵn Lớp trong Link / Mã QR (Tùy chọn cho Học sinh &amp; GVCN):</span>
+                <span>
+                  {lockedLop
+                    ? 'Link & Mã QR đang cố định riêng cho lớp:'
+                    : 'Chọn sẵn Lớp trong Link / Mã QR (Tùy chọn cho Học sinh & GVCN):'}
+                </span>
               </div>
               <div className="flex items-center gap-2">
-                <select
-                  value={filterClass}
-                  onChange={(e) => setFilterClass(e.target.value)}
-                  className="px-3 py-1.5 bg-white border border-[#1F3B32]/30 rounded-lg text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none"
-                >
-                  <option value="">-- Tất cả các lớp (Tự chọn lớp) --</option>
-                  {classes.map((c) => (
-                    <option key={c} value={c}>
-                      Lớp {c}
-                    </option>
-                  ))}
-                </select>
+                {lockedLop ? (
+                  <span className="px-3 py-1.5 bg-[#1F3B32] text-[#F4F0E4] rounded-lg text-xs sm:text-sm font-bold">
+                    Lớp {lockedLop}
+                  </span>
+                ) : (
+                  <select
+                    value={filterClass}
+                    onChange={(e) => setFilterClass(e.target.value)}
+                    className="px-3 py-1.5 bg-white border border-[#1F3B32]/30 rounded-lg text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none"
+                  >
+                    <option value="">-- Tất cả các lớp (Tự chọn lớp) --</option>
+                    {classes.map((c) => (
+                      <option key={c} value={c}>
+                        Lớp {c}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 

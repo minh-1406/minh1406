@@ -49,6 +49,7 @@ function getUrlLopParam(): string {
 
 export default function App() {
   const [lockedRole] = useState<UserRole | null>(() => getUrlRoleParam());
+  const [lockedLop] = useState<string>(() => getUrlLopParam());
   const [role, setRole] = useState<UserRole>(() => getUrlRoleParam() || 'student');
   const [selectedLop, setSelectedLop] = useState<string>(() => getUrlLopParam());
   const [lightboxSrc, setLightboxSrc] = useState<any>(null);
@@ -163,8 +164,9 @@ export default function App() {
 
     const applyInitialClassSelection = () => {
       const classes = getLopList();
-      if (urlLop && classes.includes(urlLop)) {
-        setSelectedLop(urlLop);
+      if (urlLop) {
+        const matched = classes.find((l) => l.toLowerCase() === urlLop.toLowerCase());
+        setSelectedLop(matched || urlLop);
       } else if (classes.length > 0) {
         setSelectedLop((prev) => (prev && classes.includes(prev) ? prev : classes[0]));
       } else {
@@ -178,8 +180,13 @@ export default function App() {
         if (!cancelled) applyInitialClassSelection();
       });
     } else if (role === 'teacher') {
-      if (teacherAuth.isAuthenticated) {
-        const targetClass = teacherAuth.activeClass || urlLop || selectedLop;
+      const hasMatchingTeacherSession =
+        teacherAuth.isAuthenticated &&
+        (!urlLop ||
+          (teacherAuth.activeClass || '').trim().toLowerCase() === urlLop.toLowerCase());
+
+      if (hasMatchingTeacherSession) {
+        const targetClass = urlLop || teacherAuth.activeClass || selectedLop;
         syncTeacherClassContext(targetClass).then(() => {
           if (!cancelled) applyInitialClassSelection();
         });
@@ -187,7 +194,9 @@ export default function App() {
         Promise.all([
           syncSchoolSecuritySettings(),
           syncClassIndexList().then((classes) => {
-            const first = urlLop && classes.includes(urlLop) ? urlLop : classes[0] || '';
+            const first = urlLop
+              ? classes.find((l) => l.toLowerCase() === urlLop.toLowerCase()) || urlLop
+              : classes[0] || '';
             if (first) return syncFetchClassPin(first);
           }),
         ]).then(() => {
@@ -201,8 +210,9 @@ export default function App() {
         unsubscribe = subscribeAllSchoolData(() => {
           if (!cancelled) {
             const classes = getLopList();
-            if (urlLop && classes.includes(urlLop)) {
-              setSelectedLop((prev) => prev || urlLop);
+            if (urlLop) {
+              const matched = classes.find((l) => l.toLowerCase() === urlLop.toLowerCase());
+              setSelectedLop(matched || urlLop);
             } else if (classes.length > 0) {
               setSelectedLop((prev) => (prev && classes.includes(prev) ? prev : classes[0]));
             } else {
@@ -303,7 +313,13 @@ export default function App() {
 
   const isTeacherUnlockedForCurrent =
     teacherAuth.isAuthenticated &&
-    Boolean(teacherAuth.activeClass || selectedLop);
+    Boolean(teacherAuth.activeClass || selectedLop) &&
+    (!lockedLop ||
+      (teacherAuth.activeClass || '').trim().toLowerCase() === lockedLop.trim().toLowerCase());
+
+  const activeTeacherLop = lockedLop
+    ? selectedLop || lockedLop
+    : teacherAuth.activeClass || selectedLop;
 
   return (
     <div className="min-h-screen bg-[#EEF1E7] text-[#1B241F] py-7 px-4 sm:px-6">
@@ -313,8 +329,9 @@ export default function App() {
           role={role}
           setRole={setRole}
           lockedRole={lockedRole}
-          currentLop={role === 'teacher' ? teacherAuth.activeClass || selectedLop : role === 'student' ? selectedLop : ''}
-          isTeacherUnlocked={teacherAuth.isAuthenticated}
+          lockedLop={lockedLop}
+          currentLop={role === 'teacher' ? activeTeacherLop : role === 'student' ? selectedLop : ''}
+          isTeacherUnlocked={isTeacherUnlockedForCurrent}
           onLockTeacher={handleLockTeacher}
           isAdminUnlocked={adminAuth.isAuthenticated}
           onLockAdmin={handleLockAdmin}
@@ -337,8 +354,12 @@ export default function App() {
                   transition={{ duration: 0.18 }}
                 >
                   <TeacherView
-                    selectedLop={teacherAuth.activeClass || selectedLop}
+                    selectedLop={activeTeacherLop}
+                    lockedLop={lockedLop}
                     setSelectedLop={(newClass) => {
+                      if (lockedLop && newClass && newClass.toLowerCase() !== lockedLop.toLowerCase()) {
+                        return;
+                      }
                       setSelectedLop(newClass);
                       updateTeacherAuth({
                         ...teacherAuth,
@@ -360,7 +381,8 @@ export default function App() {
                   transition={{ duration: 0.18 }}
                 >
                   <TeacherLockScreen
-                    targetLop={selectedLop}
+                    targetLop={lockedLop || selectedLop}
+                    lockedLop={lockedLop}
                     isLockedPortal={Boolean(lockedRole)}
                     onSuccess={handleTeacherAuthSuccess}
                     onCancel={() => {
@@ -442,7 +464,11 @@ export default function App() {
               >
                 <StudentView
                   selectedLop={selectedLop}
-                  setSelectedLop={setSelectedLop}
+                  lockedLop={lockedLop}
+                  setSelectedLop={(nextLop) => {
+                    if (lockedLop) return;
+                    setSelectedLop(nextLop);
+                  }}
                 />
               </motion.div>
             )}
@@ -477,6 +503,7 @@ export default function App() {
         onClose={() => setShowRoleLinksModal(false)}
         currentRole={role}
         selectedLop={selectedLop}
+        lockedLop={lockedLop && (role === 'teacher' || lockedRole === 'teacher') ? lockedLop : undefined}
       />
     </div>
   );

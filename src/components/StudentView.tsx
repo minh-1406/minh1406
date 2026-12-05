@@ -59,11 +59,13 @@ import {
 
 interface StudentViewProps {
   selectedLop: string;
+  lockedLop?: string;
   setSelectedLop: (lop: string) => void;
 }
 
 export const StudentView: React.FC<StudentViewProps> = ({
   selectedLop,
+  lockedLop,
   setSelectedLop,
 }) => {
   const [lopList, setLopList] = useState<string[]>([]);
@@ -510,14 +512,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
   useEffect(() => {
     const list = getLopList();
     setLopList(list);
-    if (list.length > 0 && (!selectedLop || !list.includes(selectedLop))) {
+    if (!lockedLop && list.length > 0 && (!selectedLop || !list.includes(selectedLop))) {
       setSelectedLop(list[0]);
     }
 
     const handleStorageUpdate = () => {
       const freshList = getLopList();
       setLopList(freshList);
-      if (freshList.length > 0 && (!selectedLop || !freshList.includes(selectedLop))) {
+      if (!lockedLop && freshList.length > 0 && (!selectedLop || !freshList.includes(selectedLop))) {
         setSelectedLop(freshList[0]);
       }
       updateInfoAndMatchStudent();
@@ -527,7 +529,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
     };
-  }, [selectedLop, studentId]);
+  }, [selectedLop, lockedLop, studentId]);
 
   // Update window info & auto-match student name
   const updateInfoAndMatchStudent = () => {
@@ -1188,27 +1190,40 @@ export const StudentView: React.FC<StudentViewProps> = ({
         <div className="space-y-3.5">
           <div>
             <label
-              htmlFor="studentLopSelect"
+              htmlFor={lockedLop ? 'studentLopLocked' : 'studentLopSelect'}
               className="block text-xs font-semibold text-[#1B241F] uppercase tracking-wider mb-1"
             >
               Lớp của bạn
             </label>
-            <select
-              id="studentLopSelect"
-              value={selectedLop}
-              onChange={(e) => setSelectedLop(e.target.value)}
-              className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] font-medium focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-            >
-              {lopList.length === 0 ? (
-                <option value="">-- Chưa có lớp nào --</option>
-              ) : (
-                lopList.map((l) => (
-                  <option key={l} value={l}>
-                    Lớp {l}
-                  </option>
-                ))
-              )}
-            </select>
+            {lockedLop ? (
+              <div
+                id="studentLopLocked"
+                className="w-full bg-[#EEF1E7] border-[1.5px] border-[#3E7C6B]/40 rounded-lg px-3 py-2 text-sm text-[#1F3B32] font-bold flex items-center justify-between gap-2"
+              >
+                <span>Lớp {selectedLop || lockedLop}</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#245346] bg-white/80 px-2 py-0.5 rounded-md border border-[#3E7C6B]/30 shrink-0">
+                  <Lock className="w-3 h-3" />
+                  <span>Cố định theo Link/QR</span>
+                </span>
+              </div>
+            ) : (
+              <select
+                id="studentLopSelect"
+                value={selectedLop}
+                onChange={(e) => setSelectedLop(e.target.value)}
+                className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] font-medium focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+              >
+                {lopList.length === 0 ? (
+                  <option value="">-- Chưa có lớp nào --</option>
+                ) : (
+                  lopList.map((l) => (
+                    <option key={l} value={l}>
+                      Lớp {l}
+                    </option>
+                  ))
+                )}
+              </select>
+            )}
           </div>
 
           <div>

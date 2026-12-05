@@ -474,10 +474,11 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
 export async function syncStudentBootstrap(preferredLop?: string): Promise<void> {
   await syncSchoolSecuritySettings();
   const list = await syncClassIndexList();
-  const target =
-    preferredLop && list.includes(preferredLop)
-      ? preferredLop
-      : list[0] || preferredLop || '';
+  const cleanPreferred = (preferredLop || '').trim();
+  const matched = cleanPreferred
+    ? list.find((l) => l.toLowerCase() === cleanPreferred.toLowerCase()) || cleanPreferred
+    : '';
+  const target = matched || list[0] || '';
   if (target) {
     await syncStudentClassData(target);
   }

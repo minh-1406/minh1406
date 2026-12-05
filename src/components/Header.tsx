@@ -18,6 +18,7 @@ interface HeaderProps {
   role: UserRole;
   setRole: (role: UserRole) => void;
   lockedRole?: UserRole | null;
+  lockedLop?: string;
   currentLop?: string;
   isTeacherUnlocked: boolean;
   onLockTeacher: () => void;
@@ -33,6 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
   role,
   setRole,
   lockedRole,
+  lockedLop,
   currentLop,
   isTeacherUnlocked,
   onLockTeacher,
@@ -72,11 +74,12 @@ export const Header: React.FC<HeaderProps> = ({
   const hasSchool = schoolName && schoolName !== 'DEFAULT';
 
   const getRoleBadgeLabel = (r: UserRole) => {
+    const classSuffix = lockedLop ? ` • Lớp ${currentLop || lockedLop}` : '';
     switch (r) {
       case 'student':
-        return 'Cổng Học Sinh';
+        return `Cổng Học Sinh${classSuffix}`;
       case 'teacher':
-        return 'Cổng Giáo Viên Chủ Nhiệm';
+        return `Cổng Giáo Viên Chủ Nhiệm${classSuffix}`;
       case 'union':
         return 'Cổng Đoàn Trường';
       case 'admin':
