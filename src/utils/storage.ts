@@ -1655,5 +1655,236 @@ export function detectMockLocation(pos: GeolocationPosition): { isMock: boolean;
 
   return { isMock: false };
 }
+export interface ConvergedGpsFix {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  rawPos: GeolocationPosition;
+  samplesCollected: number;
+  converged: boolean;
+}
 
+export interface AcquireGpsOptions {
+  targetAccuracyMeters?: number;
+  maxSamples?: number;
+  maxWaitMs?: number;
+  targetCenter?: { lat: number; lng: number; radius: number } | null;
+  onSample?: (info: {
+    sampleIndex: number;
+    bestAccuracy: number;
+    currentAccuracy: number;
+    lat: number;
+    lng: number;
+  }) => void;
+}
 
+/**
+ * Evaluate whether a measured GPS position is within the classroom geofence,
+ * compensating for indoor/wall/bad-weather signal attenuation (up to +55m tolerance based on accuracy).
+ */
+export function evaluateIndoorFriendlyGeofence(params: {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  classLat: number;
+  classLng: number;
+  classRadius: number;
+}): {
+  withinRadius: boolean;
+  rawDistance: number;
+  effectiveDistance: number;
+  indoorBufferApplied: number;
+  usedIndoorCompensation: boolean;
+} {
+  const rawDistance = haversine(params.lat, params.lng, params.classLat, params.classLng);
+  const acc = Number.isFinite(params.accuracy) && params.accuracy > 0 ? params.accuracy : 0;
+  // When indoors or blocked by walls/weather, GPS accuracy circle expands (e.g. 25m–120m).
+  // Discount up to 65% of reported uncertainty (capped at 55m, or 75% of classRadius) so a student
+  // physically inside the classroom whose uncertainty circle overlaps the classroom still passes.
+  const maxBuffer = Math.min(55, Math.max(25, Math.round(params.classRadius * 0.65)));
+  const indoorBufferApplied = acc > 12 ? Math.min(maxBuffer, Math.round(acc * 0.65)) : 0;
+  const effectiveDistance = Math.max(0, rawDistance - indoorBufferApplied);
+  const withinDirect = rawDistance <= params.classRadius;
+  const withinCompensated = effectiveDistance <= params.classRadius;
+
+  return {
+    withinRadius: withinDirect || withinCompensated,
+    rawDistance,
+    effectiveDistance,
+    indoorBufferApplied: withinDirect ? 0 : indoorBufferApplied,
+    usedIndoorCompensation: !withinDirect && withinCompensated,
+  };
+}
+
+/**
+ * Multi-sample GPS acquisition using watchPosition with inverse-variance weighting.
+ * Collects multiple GPS fixes over a short window (up to maxWaitMs) to filter out initial indoor/wall reflection jumps,
+ * and falls back cleanly to standard positioning if high-accuracy satellite lock times out.
+ */
+export function acquireConvergedGpsPosition(
+  options: AcquireGpsOptions = {}
+): Promise<ConvergedGpsFix> {
+  const targetAccuracy = options.targetAccuracyMeters ?? 18;
+  const maxSamples = options.maxSamples ?? 5;
+  const maxWaitMs = options.maxWaitMs ?? 6500;
+
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      reject(new Error('Trình duyệt không hỗ trợ định vị GPS.'));
+      return;
+    }
+
+    const samples: GeolocationPosition[] = [];
+    let bestPos: GeolocationPosition | null = null;
+    let settled = false;
+    let watchId: number | null = null;
+    let timerId: number | null = null;
+
+    const cleanup = () => {
+      if (watchId !== null) {
+        try {
+          navigator.geolocation.clearWatch(watchId);
+        } catch {
+          // ignore
+        }
+        watchId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const finalizeWithSamples = () => {
+      if (settled) return;
+      if (!bestPos || samples.length === 0) return;
+      settled = true;
+      cleanup();
+
+      // Filter out extreme accuracy outliers (> 2.5x best accuracy) when computing weighted center
+      const bestAcc = Math.max(3, bestPos.coords.accuracy || 50);
+      const validSamples = samples.filter(
+        (s) => (s.coords.accuracy || 100) <= Math.max(bestAcc * 2.4, 65)
+      );
+      const pool = validSamples.length > 0 ? validSamples : [bestPos];
+
+      let weightSum = 0;
+      let weightedLat = 0;
+      let weightedLng = 0;
+
+      for (const s of pool) {
+        const acc = Math.max(3, s.coords.accuracy || 50);
+        const w = 1 / (acc * acc);
+        weightSum += w;
+        weightedLat += s.coords.latitude * w;
+        weightedLng += s.coords.longitude * w;
+      }
+
+      const finalLat = weightSum > 0 ? weightedLat / weightSum : bestPos.coords.latitude;
+      const finalLng = weightSum > 0 ? weightedLng / weightSum : bestPos.coords.longitude;
+
+      resolve({
+        lat: finalLat,
+        lng: finalLng,
+        accuracy: Math.round(bestPos.coords.accuracy || 0),
+        rawPos: bestPos,
+        samplesCollected: samples.length,
+        converged: (bestPos.coords.accuracy || 999) <= targetAccuracy || samples.length >= 2,
+      });
+    };
+
+    const handlePosition = (pos: GeolocationPosition) => {
+      if (settled) return;
+      samples.push(pos);
+      if (!bestPos || (pos.coords.accuracy || 9999) < (bestPos.coords.accuracy || 9999)) {
+        bestPos = pos;
+      }
+
+      options.onSample?.({
+        sampleIndex: samples.length,
+        bestAccuracy: Math.round(bestPos.coords.accuracy || 0),
+        currentAccuracy: Math.round(pos.coords.accuracy || 0),
+        lat: bestPos.coords.latitude,
+        lng: bestPos.coords.longitude,
+      });
+
+      const currentAcc = pos.coords.accuracy || 9999;
+
+      // If checking in against a known classroom center, stop as soon as a sample is cleanly inside the geofence with decent accuracy
+      if (options.targetCenter && options.targetCenter.lat !== 0) {
+        const check = evaluateIndoorFriendlyGeofence({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: currentAcc,
+          classLat: options.targetCenter.lat,
+          classLng: options.targetCenter.lng,
+          classRadius: options.targetCenter.radius,
+        });
+        if (check.withinRadius && (currentAcc <= 45 || samples.length >= 2)) {
+          bestPos = pos;
+          finalizeWithSamples();
+          return;
+        }
+      }
+
+      if (currentAcc <= targetAccuracy || samples.length >= maxSamples) {
+        finalizeWithSamples();
+      }
+    };
+
+    const handleError = (err: GeolocationPositionError) => {
+      if (settled) return;
+      // If we already collected at least 1 sample before a timeout/intermittent error, use it
+      if (bestPos && samples.length > 0) {
+        finalizeWithSamples();
+        return;
+      }
+      // Fallback: if high-accuracy satellite lock timed out indoors, try Wi-Fi/Cell positioning (enableHighAccuracy: false)
+      cleanup();
+      navigator.geolocation.getCurrentPosition(
+        (fallbackPos) => {
+          if (settled) return;
+          samples.push(fallbackPos);
+          bestPos = fallbackPos;
+          finalizeWithSamples();
+        },
+        (fallbackErr) => {
+          if (settled) return;
+          settled = true;
+          reject(fallbackErr || err);
+        },
+        {
+          enableHighAccuracy: false,
+          timeout: 7000,
+          maximumAge: 15000,
+        }
+      );
+    };
+
+    try {
+      watchId = navigator.geolocation.watchPosition(handlePosition, handleError, {
+        enableHighAccuracy: true,
+        timeout: maxWaitMs,
+        maximumAge: 0,
+      });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+
+    timerId = window.setTimeout(() => {
+      if (settled) return;
+      if (bestPos && samples.length > 0) {
+        finalizeWithSamples();
+      } else {
+        handleError({
+          code: 3,
+          message: 'Quá thời gian chờ tín hiệu GPS vệ tinh, đang chuyển sang định vị sóng Wi-Fi/Trạm phát...',
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        } as GeolocationPositionError);
+      }
+    }, maxWaitMs);
+  });
+}

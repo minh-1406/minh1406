@@ -72,6 +72,7 @@ import {
   getSchoolAttendanceStart,
   isClassSessionBeforeAttendanceStart,
   isBeforeSchoolAttendanceStart,
+  acquireConvergedGpsPosition,
 } from '../utils/storage';
 import {
   syncSaveDayData,
@@ -90,6 +91,7 @@ import {
 import { ReportsModal } from './ReportsModal';
 import { AdminLiveActivityModal } from './AdminLiveActivityModal';
 import { SpecialMonitoringSection } from './SpecialMonitoringSection';
+import { ClassCenterMapPicker } from './ClassCenterMapPicker';
 
 interface TeacherViewProps {
   selectedLop: string;
@@ -378,33 +380,37 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     return () => clearInterval(timer);
   }, [selectedLop, selectedDate]);
 
-  // Geolocation trigger
-  const handleGetCurrentLocation = () => {
+  // Geolocation trigger (multi-sample convergence for indoor/wall/bad-weather accuracy)
+  const handleGetCurrentLocation = async () => {
     if (!navigator.geolocation) {
       setLocStatusMsg('Trình duyệt không hỗ trợ định vị.');
       return;
     }
     setIsGettingLoc(true);
-    setLocStatusMsg('Đang lấy vị trí...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setIsGettingLoc(false);
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        setPendingLat(lat);
-        setPendingLng(lng);
-        setLocStatusMsg(
-          `Đã lấy: ${lat.toFixed(5)}, ${lng.toFixed(5)} (độ chính xác ~${Math.round(
-            pos.coords.accuracy
-          )}m)`
-        );
-      },
-      (err) => {
-        setIsGettingLoc(false);
-        setLocStatusMsg(`Không lấy được vị trí: ${err.message}`);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    setLocStatusMsg('Đang đo đa điểm GPS/Wi-Fi để khử nhiễu tường chắn & thời tiết...');
+    try {
+      const fix = await acquireConvergedGpsPosition({
+        targetAccuracyMeters: 15,
+        maxSamples: 5,
+        maxWaitMs: 6500,
+        onSample: (info) => {
+          setLocStatusMsg(
+            `Đang hội tụ mẫu GPS #${info.sampleIndex}/5 (sai số tốt nhất ±${info.bestAccuracy}m)...`
+          );
+        },
+      });
+      setIsGettingLoc(false);
+      setPendingLat(fix.lat);
+      setPendingLng(fix.lng);
+      setLocStatusMsg(
+        `Đã hội tụ ${fix.samplesCollected} mẫu: ${fix.lat.toFixed(6)}, ${fix.lng.toFixed(
+          6
+        )} (độ chính xác ~±${fix.accuracy}m) — có thể kéo ghim trên bản đồ dưới để tinh chỉnh`
+      );
+    } catch (err: any) {
+      setIsGettingLoc(false);
+      setLocStatusMsg(`Không lấy được vị trí: ${err?.message || 'Lỗi định vị'}`);
+    }
   };
 
   // Save class configuration
@@ -2348,9 +2354,26 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${isGettingLoc ? 'animate-spin' : ''}`}
                   />
-                  {isGettingLoc ? 'Đang lấy...' : 'Lấy vị trí hiện tại'}
+                  {isGettingLoc ? 'Đang đo đa điểm...' : 'Lấy vị trí hội tụ (đa mẫu)'}
                 </button>
               </div>
+
+              {pendingLat !== null && pendingLng !== null && (pendingLat !== 0 || pendingLng !== 0) && (
+                <ClassCenterMapPicker
+                  lat={pendingLat}
+                  lng={pendingLng}
+                  radius={config.radius > 0 ? config.radius : 80}
+                  onChange={(nextLat, nextLng) => {
+                    setPendingLat(nextLat);
+                    setPendingLng(nextLng);
+                    setLocStatusMsg(
+                      `Đã tinh chỉnh trên bản đồ: ${nextLat.toFixed(6)}, ${nextLng.toFixed(
+                        6
+                      )} (Nhớ bấm "Lưu cấu hình lớp" bên dưới)`
+                    );
+                  }}
+                />
+              )}
 
               {(() => {
                 const schoolShifts = getSchoolShiftSchedules();

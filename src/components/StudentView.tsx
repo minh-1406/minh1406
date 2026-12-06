@@ -40,6 +40,8 @@ import {
   getSchoolAttendanceStart,
   isBeforeSchoolAttendanceStart,
   getEffectiveLateMinutes,
+  acquireConvergedGpsPosition,
+  evaluateIndoorFriendlyGeofence,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
@@ -333,203 +335,222 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     setIsSubmittingMonitor(true);
-    setMonitorStatus({ type: 'wait', msg: 'Đang xác định vị trí GPS của Ban Cán Sự để xác thực phạm vi lớp học...' });
+    setMonitorStatus({
+      type: 'wait',
+      msg: 'Đang đo đa điểm GPS/Wi-Fi của Ban Cán Sự để xác thực phạm vi lớp học (khử nhiễu tường chắn & thời tiết)...',
+    });
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const mockCheck = detectMockLocation(pos);
-          if (mockCheck.isMock) {
-            setMonitorStatus({
-              type: 'err',
-              msg: `⚠️ Phát hiện giả lập GPS / Fake GPS (BCS): ${mockCheck.reason}. Điểm danh hộ bị từ chối!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          const distance = haversine(lat, lng, cfg.lat, cfg.lng);
-
-          if (distance > cfg.radius) {
-            setMonitorStatus({
-              type: 'err',
-              msg: `BCS đang ở cách vị trí lớp ${Math.round(distance)}m, nằm ngoài phạm vi cho phép (${cfg.radius}m). Điểm danh hộ bị từ chối!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          // Kiểm tra lại khung giờ & khóa sổ sau khi lấy xong GPS (tránh gửi vượt quá phút khóa)
-          const postWinCheck = checkMonitorAttendanceWindow(selectedLop);
-          if (!postWinCheck.allowed) {
-            setMonitorStatus({
-              type: 'err',
-              msg: postWinCheck.reason || 'Đã hết giờ điểm danh hôm nay. Ban Cán Sự không thể tiếp tục điểm danh hộ!',
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          const today = localDateKey();
-          const freshDay = getDayData(selectedLop, today);
-          const targetStudent = rosterForMonitor.find(s => s.id === selectedProxyStudentId);
-          const currentRec = freshDay.records[selectedProxyStudentId];
-
-          if (currentRec && (currentRec.checkinSource === 'manual' || currentRec.lastUpdatedAction?.includes('GVCN'))) {
-            setMonitorStatus({
-              type: 'err',
-              msg: `Giáo viên chủ nhiệm (GVCN) đã điểm danh cho học sinh ${targetStudent?.name} rồi. Ban Cán Sự không thể gửi ảnh điểm danh hộ nữa!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          if (currentRec?.status === 'present' || currentRec?.status === 'late') {
-            if (currentRec.checkinSource === 'gps') {
-              setMonitorStatus({ type: 'err', msg: `Học sinh ${targetStudent?.name} đã tự điểm danh GPS có mặt hôm nay!` });
-              setIsSubmittingMonitor(false);
-              return;
-            }
-            setMonitorStatus({
-              type: 'err',
-              msg: `Học sinh ${targetStudent?.name} đã được điểm danh rồi. Ban Cán Sự không thể gửi thêm ảnh điểm danh hộ!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          if (
-            currentRec &&
-            (currentRec.status === 'excused_pending' ||
-              currentRec.status === 'excused_approved' ||
-              currentRec.status === 'excused_rejected' ||
-              currentRec.excuseReason)
-          ) {
-            setMonitorStatus({
-              type: 'err',
-              msg: `Học sinh ${targetStudent?.name} đã xin phép nghỉ học hôm nay. Chỉ có trạng thái Vắng có phép hoặc Vắng không phép theo duyệt của GVCN, không thể điểm danh có mặt!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          const dupCheck = checkDuplicatePhotoInClass(selectedLop, today, selectedProxyStudentId, monitorPhotoPreview);
-          if (dupCheck.isDuplicate) {
-            setMonitorStatus({
-              type: 'err',
-              msg: `Cảnh báo gian lận ảnh: Ảnh này đã được sử dụng cho học sinh ${dupCheck.usedByStudentName} (${dupCheck.usedByStudentId})! Mỗi ảnh chụp chỉ được dùng cho 1 học sinh duy nhất. Vui lòng chụp ảnh mới riêng cho học sinh này!`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
-          const submitNow = Date.now();
-          const baseMeta = monitorPhotoMeta || (await extractFullPhotoMetadata(monitorPhotoFile));
-          const capTime =
-            monitorPhotoCaptureTime ||
-            baseMeta.dateTimeOriginal ||
-            format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
-          const accuracy = Math.round(pos.coords.accuracy || 0);
-          const rawPhotoFp = getPhotoFingerprint(monitorPhotoPreview);
-
-          // Đối chiếu chéo toàn bộ thông tin EXIF ảnh (thời gian, GPS trong ảnh, thiết bị, phần mềm) với GPS BCS & lớp
-          const auditedPhotoMeta = evaluatePhotoValidity(baseMeta, {
-            submitTimeMs: submitNow,
-            deviceLat: lat,
-            deviceLng: lng,
-            deviceDistance: Math.round(distance),
-            classLat: cfg.lat,
-            classLng: cfg.lng,
-            classRadius: cfg.radius,
-          });
-
-          // Đóng dấu tọa độ GPS + thời gian lên ảnh điểm danh hộ để xuất kèm định vị
-          const stampedProxyPhoto = await stampGpsWatermarkOnPhoto(monitorPhotoPreview, {
-            lat,
-            lng,
-            accuracy,
-            distance: Math.round(distance),
-            lop: selectedLop,
-            timeText: format24hDateTime(submitNow),
-          });
-
-          const auditTag =
-            auditedPhotoMeta.validityLevel === 'suspicious'
-              ? ' ⚠️ NGHI VẤN EXIF/GPS ẢNH'
-              : auditedPhotoMeta.validityLevel === 'verified'
-              ? ' ✓ EXIF & GPS khớp'
-              : ' • Cần GVCN đối chiếu EXIF';
-
-          const proxyRecord = {
-            name: targetStudent?.name || selectedProxyStudentId,
-            status: 'proxy_pending' as AttendanceStatus,
-            checkinSource: 'monitor_proxy' as const,
-            checkinTime: submitNow,
-            distance: Math.round(distance),
-            checkinLat: lat,
-            checkinLng: lng,
-            checkinAccuracy: accuracy,
-            proxyLat: lat,
-            proxyLng: lng,
-            proxyAccuracy: accuracy,
-            proxyClassLat: cfg.lat,
-            proxyClassLng: cfg.lng,
-            proxyClassRadius: cfg.radius,
-            proxyPhotoRawFingerprint: rawPhotoFp,
-            proxyPhotoMetadata: auditedPhotoMeta,
-            proxyPhoto: stampedProxyPhoto,
-            proxyPhotoCaptureTime: capTime,
-            excusePhoto: stampedProxyPhoto,
-            excusePhotoCaptureTime: capTime,
-            excuseSubmittedAt: submitNow,
-            lastUpdatedByTeacherAt: submitNow,
-            lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Có mặt tạm thời (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m${auditTag}, Chờ GVCN duyệt)`,
-          };
-
-          const txRes = await syncAtomicAttendanceUpdate({
-            lop: selectedLop,
-            date: today,
-            studentId: selectedProxyStudentId,
-            mode: 'monitor_proxy',
-            record: proxyRecord,
-          });
-
-          if (!txRes.ok) {
-            setMonitorStatus({
-              type: 'err',
-              msg: txRes.message || `Không thể gửi điểm danh hộ cho ${targetStudent?.name}.`,
-            });
-            setIsSubmittingMonitor(false);
-            return;
-          }
-
+    try {
+      const fix = await acquireConvergedGpsPosition({
+        targetAccuracyMeters: 20,
+        maxSamples: 5,
+        maxWaitMs: 6500,
+        targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius },
+        onSample: (info) => {
           setMonitorStatus({
-            type: 'ok',
-            msg: `Đã gửi điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId}) kèm đầy đủ thông tin EXIF & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m)! Vui lòng chờ GVCN duyệt.`
+            type: 'wait',
+            msg: `Đang hội tụ tín hiệu GPS của BCS (mẫu #${info.sampleIndex}/5 • sai số tốt nhất ±${info.bestAccuracy}m)...`,
           });
+        },
+      });
 
-          setMonitorPhotoFile(null);
-          setMonitorPhotoPreview('');
-          setMonitorPhotoCaptureTime('');
-          setMonitorPhotoSubmitTime('');
-          setMonitorPhotoMeta(null);
-          setSelectedProxyStudentId('');
-        } catch (err: any) {
-          setMonitorStatus({ type: 'err', msg: `Lỗi khi lưu: ${err?.message || err}` });
-        } finally {
-          setIsSubmittingMonitor(false);
-        }
-      },
-      (err) => {
+      const mockCheck = detectMockLocation(fix.rawPos);
+      if (mockCheck.isMock) {
         setMonitorStatus({
           type: 'err',
-          msg: `Không lấy được vị trí GPS của BCS: ${err.message}. Hãy cấp quyền vị trí cho trình duyệt và thử lại.`,
+          msg: `⚠️ Phát hiện giả lập GPS / Fake GPS (BCS): ${mockCheck.reason}. Điểm danh hộ bị từ chối!`,
         });
         setIsSubmittingMonitor(false);
-      },
-      { enableHighAccuracy: true, timeout: 12000 }
-    );
+        return;
+      }
+
+      const lat = fix.lat;
+      const lng = fix.lng;
+      const accuracy = fix.accuracy;
+      const geofence = evaluateIndoorFriendlyGeofence({
+        lat,
+        lng,
+        accuracy,
+        classLat: cfg.lat,
+        classLng: cfg.lng,
+        classRadius: cfg.radius,
+      });
+      const distance = geofence.rawDistance;
+
+      if (!geofence.withinRadius) {
+        setMonitorStatus({
+          type: 'err',
+          msg: `BCS đang ở cách vị trí lớp ${Math.round(distance)}m (sai số sóng ±${accuracy}m), nằm ngoài phạm vi cho phép (${cfg.radius}m). Điểm danh hộ bị từ chối!`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      // Kiểm tra lại khung giờ & khóa sổ sau khi lấy xong GPS (tránh gửi vượt quá phút khóa)
+      const postWinCheck = checkMonitorAttendanceWindow(selectedLop);
+      if (!postWinCheck.allowed) {
+        setMonitorStatus({
+          type: 'err',
+          msg: postWinCheck.reason || 'Đã hết giờ điểm danh hôm nay. Ban Cán Sự không thể tiếp tục điểm danh hộ!',
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      const today = localDateKey();
+      const freshDay = getDayData(selectedLop, today);
+      const targetStudent = rosterForMonitor.find(s => s.id === selectedProxyStudentId);
+      const currentRec = freshDay.records[selectedProxyStudentId];
+
+      if (currentRec && (currentRec.checkinSource === 'manual' || currentRec.lastUpdatedAction?.includes('GVCN'))) {
+        setMonitorStatus({
+          type: 'err',
+          msg: `Giáo viên chủ nhiệm (GVCN) đã điểm danh cho học sinh ${targetStudent?.name} rồi. Ban Cán Sự không thể gửi ảnh điểm danh hộ nữa!`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      if (currentRec?.status === 'present' || currentRec?.status === 'late') {
+        if (currentRec.checkinSource === 'gps') {
+          setMonitorStatus({ type: 'err', msg: `Học sinh ${targetStudent?.name} đã tự điểm danh GPS có mặt hôm nay!` });
+          setIsSubmittingMonitor(false);
+          return;
+        }
+        setMonitorStatus({
+          type: 'err',
+          msg: `Học sinh ${targetStudent?.name} đã được điểm danh rồi. Ban Cán Sự không thể gửi thêm ảnh điểm danh hộ!`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      if (
+        currentRec &&
+        (currentRec.status === 'excused_pending' ||
+          currentRec.status === 'excused_approved' ||
+          currentRec.status === 'excused_rejected' ||
+          currentRec.excuseReason)
+      ) {
+        setMonitorStatus({
+          type: 'err',
+          msg: `Học sinh ${targetStudent?.name} đã xin phép nghỉ học hôm nay. Chỉ có trạng thái Vắng có phép hoặc Vắng không phép theo duyệt của GVCN, không thể điểm danh có mặt!`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      const dupCheck = checkDuplicatePhotoInClass(selectedLop, today, selectedProxyStudentId, monitorPhotoPreview);
+      if (dupCheck.isDuplicate) {
+        setMonitorStatus({
+          type: 'err',
+          msg: `Cảnh báo gian lận ảnh: Ảnh này đã được sử dụng cho học sinh ${dupCheck.usedByStudentName} (${dupCheck.usedByStudentId})! Mỗi ảnh chụp chỉ được dùng cho 1 học sinh duy nhất. Vui lòng chụp ảnh mới riêng cho học sinh này!`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      const submitNow = Date.now();
+      const baseMeta = monitorPhotoMeta || (await extractFullPhotoMetadata(monitorPhotoFile));
+      const capTime =
+        monitorPhotoCaptureTime ||
+        baseMeta.dateTimeOriginal ||
+        format24hDateTime(exifCheck.captureDateTime || monitorPhotoFile.lastModified);
+      const rawPhotoFp = getPhotoFingerprint(monitorPhotoPreview);
+
+      // Đối chiếu chéo toàn bộ thông tin EXIF ảnh (thời gian, GPS trong ảnh, thiết bị, phần mềm) với GPS BCS & lớp
+      const auditedPhotoMeta = evaluatePhotoValidity(baseMeta, {
+        submitTimeMs: submitNow,
+        deviceLat: lat,
+        deviceLng: lng,
+        deviceDistance: Math.round(distance),
+        classLat: cfg.lat,
+        classLng: cfg.lng,
+        classRadius: cfg.radius,
+      });
+
+      // Đóng dấu tọa độ GPS + thời gian lên ảnh điểm danh hộ để xuất kèm định vị
+      const stampedProxyPhoto = await stampGpsWatermarkOnPhoto(monitorPhotoPreview, {
+        lat,
+        lng,
+        accuracy,
+        distance: Math.round(distance),
+        lop: selectedLop,
+        timeText: format24hDateTime(submitNow),
+      });
+
+      const auditTag =
+        auditedPhotoMeta.validityLevel === 'suspicious'
+          ? ' ⚠️ NGHI VẤN EXIF/GPS ẢNH'
+          : auditedPhotoMeta.validityLevel === 'verified'
+          ? ' ✓ EXIF & GPS khớp'
+          : ' • Lưu hồ sơ EXIF';
+
+      const finalProxyStatus: AttendanceStatus = postWinCheck.isLateWindow ? 'late' : 'present';
+      const statusLabel = finalProxyStatus === 'late' ? 'Đi muộn' : 'Có mặt';
+
+      const proxyRecord = {
+        name: targetStudent?.name || selectedProxyStudentId,
+        status: finalProxyStatus,
+        checkinSource: 'monitor_proxy' as const,
+        checkinTime: submitNow,
+        distance: Math.round(distance),
+        checkinLat: lat,
+        checkinLng: lng,
+        checkinAccuracy: accuracy,
+        proxyLat: lat,
+        proxyLng: lng,
+        proxyAccuracy: accuracy,
+        proxyClassLat: cfg.lat,
+        proxyClassLng: cfg.lng,
+        proxyClassRadius: cfg.radius,
+        proxyPhotoRawFingerprint: rawPhotoFp,
+        proxyPhotoMetadata: auditedPhotoMeta,
+        proxyPhoto: stampedProxyPhoto,
+        proxyPhotoCaptureTime: capTime,
+        excusePhoto: stampedProxyPhoto,
+        excusePhotoCaptureTime: capTime,
+        excuseSubmittedAt: submitNow,
+        lastUpdatedByTeacherAt: submitNow,
+        lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Hệ thống ghi nhận ${statusLabel} (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m${auditTag})`,
+      };
+
+      const txRes = await syncAtomicAttendanceUpdate({
+        lop: selectedLop,
+        date: today,
+        studentId: selectedProxyStudentId,
+        mode: 'monitor_proxy',
+        record: proxyRecord,
+      });
+
+      if (!txRes.ok) {
+        setMonitorStatus({
+          type: 'err',
+          msg: txRes.message || `Không thể gửi điểm danh hộ cho ${targetStudent?.name}.`,
+        });
+        setIsSubmittingMonitor(false);
+        return;
+      }
+
+      setMonitorStatus({
+        type: 'ok',
+        msg: `Đã điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId})! Hệ thống đã ghi nhận ngay trạng thái ${statusLabel.toUpperCase()} kèm thông tin EXIF & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m).`,
+      });
+
+      setMonitorPhotoFile(null);
+      setMonitorPhotoPreview('');
+      setMonitorPhotoCaptureTime('');
+      setMonitorPhotoSubmitTime('');
+      setMonitorPhotoMeta(null);
+      setSelectedProxyStudentId('');
+    } catch (err: any) {
+      setMonitorStatus({
+        type: 'err',
+        msg: `Không lấy được vị trí GPS của BCS: ${err?.message || err}. Hãy cấp quyền vị trí cho trình duyệt và thử lại.`,
+      });
+    } finally {
+      setIsSubmittingMonitor(false);
+    }
   };
 
   // Class window info
@@ -675,8 +696,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
     return () => clearTimeout(timer);
   }, [selectedLop, studentId, isCurrentStudentMonitor]);
 
-  // Handle Check-in
-  const handleCheckin = () => {
+    // Handle Check-in
+  const handleCheckin = async () => {
     const cleanId = studentId.trim();
     const cleanName = studentName.trim();
 
@@ -779,189 +800,208 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     setIsCheckingIn(true);
-
     setCheckinStatus({
       type: 'wait',
-      msg: 'Đang xác định vị trí chính xác của bạn...',
+      msg: 'Đang đo đa điểm GPS/Wi-Fi để xác định vị trí chính xác (khử nhiễu tường chắn & thời tiết)...',
     });
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const mockCheck = detectMockLocation(pos);
-          if (mockCheck.isMock) {
-            setCheckinStatus({
-              type: 'err',
-              msg: `⚠️ Phát hiện giả lập GPS / Fake GPS: ${mockCheck.reason}. Điểm danh GPS bị từ chối!`,
-            });
-            setIsCheckingIn(false);
-            return;
-          }
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          const distance = haversine(lat, lng, cfg.lat, cfg.lng);
-
-          if (distance > cfg.radius) {
-            setCheckinStatus({
-              type: 'err',
-              msg: `Bạn đang cách vị trí lớp ${Math.round(
-                distance
-              )}m, ngoài phạm vi cho phép (${cfg.radius}m).`,
-            });
-            setIsCheckingIn(false);
-            return;
-          }
-
-          // Device fingerprint detection
-          const fp = getDeviceFingerprint();
-          const deviceUsageKey = `deviceUsage:${lopSlug(selectedLop)}:${today}`;
-          const deviceUsage = sGet<Record<string, string>>(deviceUsageKey, {});
-
-          // SEVERE FRAUD PENALTY: 1 device checking in for multiple students
-          const prevStudentId = deviceUsage[fp];
-          if (prevStudentId && prevStudentId.trim().toLowerCase() !== cleanId.toLowerCase()) {
-            const freshDay = getDayData(selectedLop, today);
-            const penaltyMsg = `Vi phạm nghiêm trọng: Dùng thiết bị vừa điểm danh cho học sinh ${prevStudentId} để điểm danh hộ gian lận`;
-
-            const fraudRecord = {
-              name: cleanName || cleanId,
-              status: 'absent' as AttendanceStatus,
-              checkinSource: 'gps' as const,
-              checkinTime: Date.now(),
-              distance,
-              flagged: true,
-              flagReason: `Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay — Gian lận điểm danh hộ`,
-              isLockedAbsent: true,
-              lockedPenaltyReason: penaltyMsg,
-              lastUpdatedByTeacherAt: Date.now(),
-              lastUpdatedAction: 'Hệ thống tự động KHÓA VẮNG KHÔNG PHÉP (Vi phạm: Trùng thiết bị điểm danh hộ)',
-            };
-            freshDay.records[cleanId] = fraudRecord;
-            setDayData(selectedLop, today, freshDay);
-            syncSaveSingleStudentRecord(selectedLop, today, cleanId, fraudRecord);
-            syncAppendClassLog(selectedLop, {
-              actorRole: 'student',
-              actorName: cleanName || cleanId,
-              actorId: cleanId,
-              actionTitle: `HỆ THỐNG KHÓA VẮNG KHÔNG PHÉP: ${cleanName} (${cleanId})`,
-              details: `Phát hiện dùng 1 máy điểm danh nhiều bạn (máy vừa điểm danh cho ${prevStudentId}). Khóa cứng VẮNG KHÔNG PHÉP theo quy chế răn đe, không ai có thể thay đổi.`,
-            });
-
-            setCheckinStatus({
-              type: 'err',
-              msg: `CẢNH BÁO VI PHẠM GIAN LẬN: Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay! Theo quy chế răn đe gian lận điểm danh, hệ thống tự động xử phạt VẮNG KHÔNG PHÉP và KHÓA CỨNG hôm nay. Không ai (kể cả GVCN hay BGH) có thể thay đổi trạng thái này!`,
-            });
-            setIsCheckingIn(false);
-            return;
-          }
-
-          let flagged = false;
-          let flagReason = '';
-
-          const historyKey = `deviceHistory:${cleanId}`;
-          const history = sGet<string[]>(historyKey, []);
-
-          if (!history.includes(fp)) {
-            // Check if already approved by GVCN in local or storage cache
-            const approvedKey = `approvedDevice:${cleanId}:${fp}`;
-            const isApproved = sGet<boolean>(approvedKey, false);
-
-            if (history.length >= 5 && !isApproved) {
-              // Check remote/local pending list
-              const reqId = `${cleanId}_${fp}`;
-              await syncSavePendingDevice({
-                id: reqId,
-                studentId: cleanId,
-                studentName: cleanName || cleanId,
-                fingerprint: fp,
-                requestedAt: Date.now(),
-              });
-
-              setCheckinStatus({
-                type: 'err',
-                msg: `⚠️ YÊU CẦU PHÊ DUYỆT THIẾT BỊ MỚI: Bạn đã vượt quá 5 thiết bị cá nhân. Hệ thống đã gửi yêu cầu phê duyệt thiết bị này cho Giáo viên chủ nhiệm (GVCN). Vui lòng chờ GVCN duyệt để tiếp tục điểm danh!`,
-              });
-              setIsCheckingIn(false);
-              return;
-            }
-            flagged = true;
-            flagReason = 'Học sinh điểm danh từ một thiết bị mới (Trong ngưỡng 5 thiết bị an toàn).';
-            history.push(fp);
-            sSet(historyKey, history);
-          }
-
-          const isLate = nowTime > cfg.endTime;
-          const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
-          const checkinTs = Date.now();
-
-          const txRes = await syncAtomicAttendanceUpdate({
-            lop: selectedLop,
-            date: today,
-            studentId: cleanId,
-            mode: 'student_gps',
-            record: {
-              name: cleanName || cleanId,
-              status: attStatus,
-              checkinSource: 'gps',
-              checkinTime: checkinTs,
-              distance,
-              checkinLat: lat,
-              checkinLng: lng,
-              checkinAccuracy: Math.round(pos.coords.accuracy || 0),
-              flagged,
-              flagReason,
-            },
-          });
-
-          if (!txRes.ok) {
-            setCheckinStatus({
-              type: 'err',
-              msg: txRes.message || 'Không thể ghi nhận điểm danh lúc này.',
-            });
-            setIsCheckingIn(false);
-            return;
-          }
-
-          deviceUsage[fp] = cleanId;
-          sSet(deviceUsageKey, deviceUsage);
-
-          const supersedeNote = txRes.supersededProxy
-            ? ' (Hệ thống đã tự động ưu tiên lượt tự điểm danh GPS của bạn thay cho lượt BCS điểm danh hộ gửi cùng lúc.)'
-            : '';
-
-          if (flagged) {
-            setCheckinStatus({
-              type: 'flag',
-              msg: (isLate
-                ? `Đã ghi nhận ĐI MUỘN (quá giờ ${cfg.endTime}), cần giáo viên xác minh: ${flagReason}`
-                : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ, cần giáo viên xác minh: ${flagReason}`) + supersedeNote,
-            });
-          } else {
-            setCheckinStatus({
-              type: 'ok',
-              msg: (isLate
-                ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m.`
-                : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m.`) + supersedeNote,
-            });
-          }
-        } catch (e: any) {
+    try {
+      const fix = await acquireConvergedGpsPosition({
+        targetAccuracyMeters: 20,
+        maxSamples: 5,
+        maxWaitMs: 6500,
+        targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius },
+        onSample: (info) => {
           setCheckinStatus({
-            type: 'err',
-            msg: `Có lỗi khi ghi nhận điểm danh: ${e?.message || e}`,
+            type: 'wait',
+            msg: `Đang hội tụ tín hiệu GPS (mẫu #${info.sampleIndex}/5 • sai số tốt nhất ±${info.bestAccuracy}m)...`,
           });
-        } finally {
-          setIsCheckingIn(false);
-        }
-      },
-      (err) => {
+        },
+      });
+
+      const mockCheck = detectMockLocation(fix.rawPos);
+      if (mockCheck.isMock) {
         setCheckinStatus({
           type: 'err',
-          msg: `Không lấy được vị trí GPS: ${err.message}. Hãy cấp quyền vị trí cho trình duyệt và thử lại.`,
+          msg: `⚠️ Phát hiện giả lập GPS / Fake GPS: ${mockCheck.reason}. Điểm danh GPS bị từ chối!`,
         });
         setIsCheckingIn(false);
-      },
-      { enableHighAccuracy: true, timeout: 12000 }
-    );
+        return;
+      }
+
+      const lat = fix.lat;
+      const lng = fix.lng;
+      const accuracy = fix.accuracy;
+      const geofence = evaluateIndoorFriendlyGeofence({
+        lat,
+        lng,
+        accuracy,
+        classLat: cfg.lat,
+        classLng: cfg.lng,
+        classRadius: cfg.radius,
+      });
+      const distance = geofence.rawDistance;
+
+      if (!geofence.withinRadius) {
+        setCheckinStatus({
+          type: 'err',
+          msg: `Bạn đang cách vị trí lớp ${Math.round(
+            distance
+          )}m (sai số sóng ±${accuracy}m), ngoài phạm vi cho phép (${cfg.radius}m).`,
+        });
+        setIsCheckingIn(false);
+        return;
+      }
+
+      // Device fingerprint detection
+      const fp = getDeviceFingerprint();
+      const deviceUsageKey = `deviceUsage:${lopSlug(selectedLop)}:${today}`;
+      const deviceUsage = sGet<Record<string, string>>(deviceUsageKey, {});
+
+      // SEVERE FRAUD PENALTY: 1 device checking in for multiple students
+      const prevStudentId = deviceUsage[fp];
+      if (prevStudentId && prevStudentId.trim().toLowerCase() !== cleanId.toLowerCase()) {
+        const freshDay = getDayData(selectedLop, today);
+        const penaltyMsg = `Vi phạm nghiêm trọng: Dùng thiết bị vừa điểm danh cho học sinh ${prevStudentId} để điểm danh hộ gian lận`;
+
+        const fraudRecord = {
+          name: cleanName || cleanId,
+          status: 'absent' as AttendanceStatus,
+          checkinSource: 'gps' as const,
+          checkinTime: Date.now(),
+          distance,
+          flagged: true,
+          flagReason: `Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay — Gian lận điểm danh hộ`,
+          isLockedAbsent: true,
+          lockedPenaltyReason: penaltyMsg,
+          lastUpdatedByTeacherAt: Date.now(),
+          lastUpdatedAction: 'Hệ thống tự động KHÓA VẮNG KHÔNG PHÉP (Vi phạm: Trùng thiết bị điểm danh hộ)',
+        };
+        freshDay.records[cleanId] = fraudRecord;
+        setDayData(selectedLop, today, freshDay);
+        syncSaveSingleStudentRecord(selectedLop, today, cleanId, fraudRecord);
+        syncAppendClassLog(selectedLop, {
+          actorRole: 'student',
+          actorName: cleanName || cleanId,
+          actorId: cleanId,
+          actionTitle: `HỆ THỐNG KHÓA VẮNG KHÔNG PHÉP: ${cleanName} (${cleanId})`,
+          details: `Phát hiện dùng 1 máy điểm danh nhiều bạn (máy vừa điểm danh cho ${prevStudentId}). Khóa cứng VẮNG KHÔNG PHÉP theo quy chế răn đe, không ai có thể thay đổi.`,
+        });
+
+        setCheckinStatus({
+          type: 'err',
+          msg: `CẢNH BÁO VI PHẠM GIAN LẬN: Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay! Theo quy chế răn đe gian lận điểm danh, hệ thống tự động xử phạt VẮNG KHÔNG PHÉP và KHÓA CỨNG hôm nay. Không ai (kể cả GVCN hay BGH) có thể thay đổi trạng thái này!`,
+        });
+        setIsCheckingIn(false);
+        return;
+      }
+
+      let flagged = false;
+      let flagReason = '';
+
+      const historyKey = `deviceHistory:${cleanId}`;
+      const history = sGet<string[]>(historyKey, []);
+
+      if (!history.includes(fp)) {
+        // Check if already approved by GVCN in local or storage cache
+        const approvedKey = `approvedDevice:${cleanId}:${fp}`;
+        const isApproved = sGet<boolean>(approvedKey, false);
+
+        if (history.length >= 5 && !isApproved) {
+          // Check remote/local pending list
+          const reqId = `${cleanId}_${fp}`;
+          await syncSavePendingDevice({
+            id: reqId,
+            studentId: cleanId,
+            studentName: cleanName || cleanId,
+            fingerprint: fp,
+            requestedAt: Date.now(),
+          });
+
+          setCheckinStatus({
+            type: 'err',
+            msg: `⚠️ YÊU CẦU PHÊ DUYỆT THIẾT BỊ MỚI: Bạn đã vượt quá 5 thiết bị cá nhân. Hệ thống đã gửi yêu cầu phê duyệt thiết bị này cho Giáo viên chủ nhiệm (GVCN). Vui lòng chờ GVCN duyệt để tiếp tục điểm danh!`,
+          });
+          setIsCheckingIn(false);
+          return;
+        }
+        flagged = true;
+        flagReason = 'Học sinh điểm danh từ một thiết bị mới (Trong ngưỡng 5 thiết bị an toàn).';
+        history.push(fp);
+        sSet(historyKey, history);
+      }
+
+      const freshNowTime = localTimeKey();
+      const isLate = freshNowTime > cfg.endTime;
+      const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
+      const checkinTs = Date.now();
+
+      const txRes = await syncAtomicAttendanceUpdate({
+        lop: selectedLop,
+        date: today,
+        studentId: cleanId,
+        mode: 'student_gps',
+        record: {
+          name: cleanName || cleanId,
+          status: attStatus,
+          checkinSource: 'gps',
+          checkinTime: checkinTs,
+          distance,
+          checkinLat: lat,
+          checkinLng: lng,
+          checkinAccuracy: accuracy,
+          flagged,
+          flagReason,
+        },
+      });
+
+      if (!txRes.ok) {
+        setCheckinStatus({
+          type: 'err',
+          msg: txRes.message || 'Không thể ghi nhận điểm danh lúc này.',
+        });
+        setIsCheckingIn(false);
+        return;
+      }
+
+      deviceUsage[fp] = cleanId;
+      sSet(deviceUsageKey, deviceUsage);
+
+      const supersedeNote = txRes.supersededProxy
+        ? ' (Hệ thống đã tự động ưu tiên lượt tự điểm danh GPS của bạn thay cho lượt BCS điểm danh hộ gửi cùng lúc.)'
+        : '';
+      const indoorCompensationNote = geofence.usedIndoorCompensation
+        ? ` (Đã tự động bù sai số sóng trong nhà ±${accuracy}m)`
+        : '';
+
+      if (flagged) {
+        setCheckinStatus({
+          type: 'flag',
+          msg:
+            (isLate
+              ? `Đã ghi nhận ĐI MUỘN (quá giờ ${cfg.endTime}), cần giáo viên xác minh: ${flagReason}`
+              : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ, cần giáo viên xác minh: ${flagReason}`) +
+            indoorCompensationNote +
+            supersedeNote,
+        });
+      } else {
+        setCheckinStatus({
+          type: 'ok',
+          msg:
+            (isLate
+              ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`
+              : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`) +
+            supersedeNote,
+        });
+      }
+    } catch (e: any) {
+      setCheckinStatus({
+        type: 'err',
+        msg: `Không lấy được vị trí GPS: ${e?.message || e}. Hãy cấp quyền vị trí cho trình duyệt và thử lại.`,
+      });
+    } finally {
+      setIsCheckingIn(false);
+    }
   };
 
   // Handle Sending Excuse
@@ -1373,18 +1413,25 @@ export const StudentView: React.FC<StudentViewProps> = ({
             );
           }
 
-          // TH1: Ban Cán Sự đã điểm danh xác nhận có mặt hộ kèm ảnh -> Có mặt (BCS xác nhận)
-          if (todayR?.status === 'proxy_pending') {
+          // TH1: Ban Cán Sự đã điểm danh xác nhận có mặt hộ kèm ảnh -> Hệ thống ghi nhận Có mặt ngay
+          if (
+            todayR?.status === 'proxy_pending' ||
+            (todayR?.checkinSource === 'monitor_proxy' &&
+              (todayR?.status === 'present' || todayR?.status === 'late'))
+          ) {
+            const isLateProxy = todayR.status === 'late';
             return (
               <div className="p-4 bg-emerald-50 border-2 border-emerald-300 rounded-xl space-y-2 text-center">
                 <div className="flex items-center justify-center gap-2 text-emerald-950 font-extrabold text-sm">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                  <span>✓ Có mặt (Ban Cán Sự xác nhận có mặt hộ)</span>
+                  <span>
+                    ✓ {isLateProxy ? 'Đi muộn' : 'Có mặt'} (Ban Cán Sự điểm danh hộ)
+                  </span>
                 </div>
                 <p className="text-xs text-emerald-900 leading-relaxed font-medium">
-                  Bạn đã được Ban Cán Sự lớp xác nhận <b>CÓ MẶT</b> kèm ảnh chụp trực tiếp tại lớp lúc <b>{fmtTime(todayR.checkinTime || Date.now())}</b> (dành cho học sinh không mang điện thoại).
+                  Bạn đã được Ban Cán Sự lớp điểm danh hộ kèm ảnh chụp trực tiếp tại lớp lúc <b>{fmtTime(todayR.checkinTime || Date.now())}</b> (dành cho học sinh không mang điện thoại).
                   <br />
-                  Hệ thống ghi nhận bạn <b>Có mặt (BCS xác nhận)</b> và chờ GVCN xem ảnh để xác nhận duyệt lần cuối.
+                  Hệ thống đã tự động ghi nhận trạng thái <b>{isLateProxy ? 'Đi muộn' : 'Có mặt'}</b> chính thức mà không cần chờ GVCN xác nhận.
                 </p>
                 {todayR.proxyPhoto && (
                   <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
