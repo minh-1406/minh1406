@@ -227,7 +227,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
                     <b>Quy tắc 1 ảnh = 1 học sinh:</b> Mỗi ảnh chụp chỉ được dùng cho 1 bạn duy nhất. Hệ thống sẽ quét vân tay ảnh, nếu dùng lại ảnh cũ sẽ lập tức báo gian lận và từ chối lưu.
                   </li>
                   <li>
-                    Bấm <b>"Gửi điểm danh hộ kèm ảnh"</b>: Trạng thái học sinh sẽ là <b>"BCS điểm danh"</b> (chờ GVCN xem ảnh duyệt).
+                    Bấm <b>"Gửi điểm danh hộ kèm ảnh"</b>: Hệ thống tự động ghi nhận ngay trạng thái <b>"Có mặt"</b> (hoặc <b>"Đi muộn"</b> nếu trong khung giờ muộn) kèm nhãn <b>"BCS điểm danh"</b> mà không cần chờ GVCN xác nhận.
                   </li>
                 </ol>
               </div>
@@ -254,12 +254,10 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
               <div className="p-4 bg-white rounded-xl border border-[#D7DCCB] shadow-2xs space-y-2">
                 <h3 className="font-bold text-sm text-[#1F3B32] flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-[#3E7C6B]" />
-                  2. Duyệt điểm danh hộ &amp; Đơn phép
+                  2. Hậu kiểm ảnh điểm danh hộ &amp; Duyệt đơn phép
                 </h3>
                 <p>
-                  - Khi BCS điểm danh hộ: Bấm vào ảnh thu nhỏ để xem giờ chụp EXIF 24h thực tế, sau đó bấm <b>"Duyệt có mặt"</b> hoặc <b>"Từ chối"</b>.
-                  <br />
-                  - Khi GVCN duyệt ảnh BCS: Nhãn trạng thái sẽ hiển thị cả <b>"BCS điểm danh"</b> và <b>"GVCN xác nhận"</b>.
+                  - Khi BCS điểm danh hộ: Hệ thống tự động ghi nhận ngay học sinh <b>Có mặt</b> (hoặc <b>Đi muộn</b>) kèm nhãn <b>"BCS điểm danh"</b> mà không cần GVCN duyệt. GVCN có thể bấm vào ảnh thu nhỏ để xem giờ chụp EXIF 24h và điều chỉnh lại sang Vắng nếu phát hiện ảnh sai quy định.
                   <br />
                   - Khi GVCN trực tiếp điểm danh hộ: Nhãn hiển thị duy nhất là <b>"GVCN điểm danh"</b>.
                   <br />

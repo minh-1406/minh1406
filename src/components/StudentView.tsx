@@ -1343,7 +1343,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
           {windowInfo}
         </div>
 
-        {/* Kiểm tra các trạng thái đặc biệt: Khóa Vắng KP gian lận / Đã có đơn phép / Có mặt tạm thời (BCS) / Nợ đơn */}
+        {/* Kiểm tra các trạng thái đặc biệt: Khóa Vắng KP gian lận / Đã có đơn phép / BCS điểm danh hộ / Nợ đơn */}
         {(() => {
           const todayK = localDateKey();
           const todayD = selectedLop && studentId.trim() ? getDayData(selectedLop, todayK) : null;

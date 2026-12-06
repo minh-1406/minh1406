@@ -2201,6 +2201,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                       )}
                                     </div>
                                   )}
+                                  {status === 'late' && (
+                                    <div className="flex flex-col items-center gap-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                        <Clock className="w-3 h-3" />
+                                        Đi muộn
+                                      </span>
+                                      {rec?.checkinSource === 'manual' ? (
+                                        <span className="text-[9px] text-amber-700 font-bold bg-amber-50 px-1 rounded">
+                                          GV điểm danh muộn
+                                        </span>
+                                      ) : rec?.checkinSource === 'monitor_proxy' ? (
+                                        <span className="text-[9px] text-indigo-700 font-bold bg-indigo-50 px-1 rounded">
+                                          BCS điểm danh
+                                        </span>
+                                      ) : (
+                                        <span className="text-[9px] text-amber-800 font-bold bg-amber-50 px-1 rounded">
+                                          GPS (Muộn)
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                   {status === 'proxy_pending' && (
                                     <div className="flex flex-col items-center gap-0.5">
                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300 animate-pulse">

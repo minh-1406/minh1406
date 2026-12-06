@@ -126,7 +126,7 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
                   if (rec.checkinSource === 'monitor_proxy') {
                     type = 'bcs_proxy';
                     actionTitle = 'Ban cán sự điểm danh hộ qua ảnh';
-                    details = rec.lastUpdatedAction || 'Chờ GVCN phê duyệt';
+                    details = rec.lastUpdatedAction || 'Hệ thống ghi nhận Có mặt (BCS điểm danh hộ)';
                   } else if (rec.checkinSource === 'manual') {
                     type = 'gvcn_manual';
                     actionTitle = 'GVCN điểm danh trực tiếp';

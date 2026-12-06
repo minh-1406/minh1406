@@ -2952,17 +2952,19 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
               >
                 Đi muộn ({roster.filter((s) => dayData.records[s.id]?.status === 'late').length})
               </button>
-              <button
-                type="button"
-                onClick={() => setAttendanceFilter('proxy_pending')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  attendanceFilter === 'proxy_pending'
-                    ? 'bg-indigo-700 text-white'
-                    : 'text-indigo-800 hover:bg-white/60'
-                }`}
-              >
-                Chờ duyệt điểm danh hộ ({roster.filter((s) => dayData.records[s.id]?.status === 'proxy_pending').length})
-              </button>
+              {roster.some((s) => dayData.records[s.id]?.status === 'proxy_pending') && (
+                <button
+                  type="button"
+                  onClick={() => setAttendanceFilter('proxy_pending')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    attendanceFilter === 'proxy_pending'
+                      ? 'bg-indigo-700 text-white'
+                      : 'text-indigo-800 hover:bg-white/60'
+                  }`}
+                >
+                  Chờ duyệt điểm danh hộ ({roster.filter((s) => dayData.records[s.id]?.status === 'proxy_pending').length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAttendanceFilter('excused')}

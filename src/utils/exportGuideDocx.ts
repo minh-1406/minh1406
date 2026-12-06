@@ -337,7 +337,7 @@ export function buildUserGuideDocument(options?: {
           subHeading('B. Ban Cán Sự (BCS) chụp ảnh điểm danh hộ'),
           bulletPara(
             'Quy trình 1 ảnh = 1 học sinh:',
-            'BCS đăng nhập bằng MSHS của mình → Kéo xuống khu vực "Cổng Điểm Danh Ban Cán Sự" → Chọn 1 học sinh cần điểm danh hộ → Chụp ảnh trực tiếp bạn đó tại lớp → Bấm "Gửi điểm danh hộ kèm ảnh".'
+            'BCS đăng nhập bằng MSHS của mình → Kéo xuống khu vực "Cổng Điểm Danh Ban Cán Sự" → Chọn 1 học sinh cần điểm danh hộ → Chụp ảnh trực tiếp bạn đó tại lớp → Bấm "Gửi điểm danh hộ kèm ảnh". Hệ thống tự động ghi nhận ngay Có mặt (không cần GVCN xác nhận) kèm ảnh minh chứng để lưu hồ sơ.'
           ),
           bulletPara(
             'Khi trùng thời điểm với học sinh:',
