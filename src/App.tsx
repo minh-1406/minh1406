@@ -174,36 +174,48 @@ export default function App() {
       }
     };
 
-    if (role === 'student') {
-      // Lightweight student sync (~5 reads total, zero whole-school listeners)
-      syncStudentBootstrap(urlLop || selectedLop).then(() => {
-        if (!cancelled) applyInitialClassSelection();
-      });
-    } else if (role === 'teacher') {
-      const hasMatchingTeacherSession =
-        teacherAuth.isAuthenticated &&
-        (!urlLop ||
-          (teacherAuth.activeClass || '').trim().toLowerCase() === urlLop.toLowerCase());
+    const runSyncForCurrentRole = () => {
+      if (cancelled) return;
+      if (role === 'student') {
+        // Lightweight student sync (~5 reads total, zero whole-school listeners)
+        syncStudentBootstrap(urlLop || selectedLop).then(() => {
+          if (!cancelled) applyInitialClassSelection();
+        });
+      } else if (role === 'teacher') {
+        const hasMatchingTeacherSession =
+          teacherAuth.isAuthenticated &&
+          (!urlLop ||
+            (teacherAuth.activeClass || '').trim().toLowerCase() === urlLop.toLowerCase());
 
-      if (hasMatchingTeacherSession) {
-        const targetClass = urlLop || teacherAuth.activeClass || selectedLop;
-        syncTeacherClassContext(targetClass).then(() => {
-          if (!cancelled) applyInitialClassSelection();
-        });
-      } else {
-        Promise.all([
-          syncSchoolSecuritySettings(),
-          syncClassIndexList().then((classes) => {
-            const first = urlLop
-              ? classes.find((l) => l.toLowerCase() === urlLop.toLowerCase()) || urlLop
-              : classes[0] || '';
-            if (first) return syncFetchClassPin(first);
-          }),
-        ]).then(() => {
-          if (!cancelled) applyInitialClassSelection();
-        });
+        if (hasMatchingTeacherSession) {
+          const targetClass = urlLop || teacherAuth.activeClass || selectedLop;
+          syncTeacherClassContext(targetClass).then(() => {
+            if (!cancelled) applyInitialClassSelection();
+          });
+        } else {
+          Promise.all([
+            syncSchoolSecuritySettings(),
+            syncClassIndexList().then((classes) => {
+              const first = urlLop
+                ? classes.find((l) => l.toLowerCase() === urlLop.toLowerCase()) || urlLop
+                : classes[0] || '';
+              if (first) return syncFetchClassPin(first);
+            }),
+          ]).then(() => {
+            if (!cancelled) applyInitialClassSelection();
+          });
+        }
+      } else if (role === 'admin' || role === 'union') {
+        const isUnlocked = role === 'admin' ? adminAuth.isAuthenticated : unionAuth.isAuthenticated;
+        if (!isUnlocked) {
+          syncSchoolSecuritySettings().then(() => {
+            if (!cancelled) applyInitialClassSelection();
+          });
+        }
       }
-    } else if (role === 'admin' || role === 'union') {
+    };
+
+    if (role === 'admin' || role === 'union') {
       const isUnlocked = role === 'admin' ? adminAuth.isAuthenticated : unionAuth.isAuthenticated;
       if (isUnlocked) {
         applyInitialClassSelection();
@@ -221,14 +233,24 @@ export default function App() {
           }
         });
       } else {
-        syncSchoolSecuritySettings().then(() => {
-          if (!cancelled) applyInitialClassSelection();
-        });
+        runSyncForCurrentRole();
       }
+    } else {
+      runSyncForCurrentRole();
     }
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        runSyncForCurrentRole();
+      }
+    };
+    window.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('pageshow', handleResumeSync);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('pageshow', handleResumeSync);
       if (unsubscribe) unsubscribe();
     };
   }, [
@@ -403,6 +425,7 @@ export default function App() {
                   <AdminView
                     onOpenLightbox={(src) => setLightboxSrc(src)}
                     onLockAdmin={handleLockAdmin}
+                    isLockedPortal={Boolean(lockedRole)}
                   />
                 </motion.div>
               ) : (
@@ -435,6 +458,7 @@ export default function App() {
                     onOpenLightbox={(src) => setLightboxSrc(src)}
                     onLockAdmin={handleLockUnion}
                     isUnion={true}
+                    isLockedPortal={Boolean(lockedRole)}
                   />
                 </motion.div>
               ) : (

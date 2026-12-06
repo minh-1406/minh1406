@@ -27,6 +27,7 @@ import {
   getLopList,
   lopSlug,
   buildSchoolUrl,
+  format24hDateTime,
 } from '../utils/storage';
 import systemLogoImg from '../assets/images/app-logo.jpg';
 
@@ -158,9 +159,10 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   const classes = getLopList();
 
   const buildRoleUrl = (targetRole: UserRole, lop?: string) => {
+    const cleanLop = (lop || '').trim();
     return buildSchoolUrl(schoolId, {
       role: targetRole,
-      lop: lop && (targetRole === 'student' || targetRole === 'teacher') ? lop : undefined,
+      lop: cleanLop && (targetRole === 'student' || targetRole === 'teacher') ? cleanLop : undefined,
     });
   };
 
@@ -566,7 +568,7 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   <div class="toolbar">
     <div>
       <h1>TỔNG HỢP MÃ QR &amp; LINK ĐIỂM DANH THEO TỪNG LỚP — ${escapeHtml(schoolLabel)}</h1>
-      <p>Tổng số lớp: ${bulkEntries.length} | Xuất ngày: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>
+      <p>Tổng số lớp: ${bulkEntries.length} | Xuất lúc: ${escapeHtml(format24hDateTime(Date.now()))}</p>
     </div>
     <button class="btn-print" onclick="window.print()">🖨️ In / Lưu thành PDF</button>
   </div>
@@ -772,8 +774,8 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
             </div>
             <p className="opacity-90">
               {hasCustomSchoolLogo
-                ? 'Mọi Mã QR và Link bên dưới khi mở rồi thêm ra Màn hình chính điện thoại sẽ tự động hiển thị biểu tượng Logo này và mở thẳng đúng cổng, đầy đủ chức năng.'
-                : 'Trường này chưa tải Logo riêng trong Cổng Quản Trị. BGH có thể tải Logo trường lên để tự động thay thế Logo Hệ Thống trên Mã QR và Màn hình chính điện thoại.'}
+                ? 'Mọi Mã QR và Link bên dưới đều khóa cứng cố định theo mã trường & lớp. Khi đổi tên trường, đổi logo, chỉnh giờ điểm danh hay cập nhật ứng dụng, các Mã QR & Link cũ vẫn giữ nguyên không đổi và tự động cập nhật dữ liệu mới.'
+                : 'Mọi Mã QR và Link bên dưới đều khóa cứng cố định theo mã trường & lớp. Khi trường tải Logo mới, đổi tên, chỉnh giờ hay cập nhật ứng dụng, các Mã QR & Link cũ vẫn giữ nguyên không đổi và tự động cập nhật.'}
             </p>
           </div>
         </div>

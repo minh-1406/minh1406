@@ -33,6 +33,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { getSafePhotoCaptureTime, checkDuplicatePhotoInClass } from '../utils/exifHelper';
+import { Time24Input } from './Time24Input';
 import {
   Student,
   ClassConfig,
@@ -2364,16 +2365,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                     htmlFor="startTimeInput"
                     className="block text-xs font-semibold text-[#1B241F] mb-1"
                   >
-                    Bắt đầu điểm danh
+                    Bắt đầu điểm danh (24h)
                   </label>
-                  <input
+                  <Time24Input
                     id="startTimeInput"
-                    type="time"
                     value={config.startTime}
-                    onChange={(e) =>
-                      setConfig({ ...config, startTime: e.target.value })
-                    }
-                    className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                    ariaLabel="Bắt đầu điểm danh"
+                    onChange={(val) => setConfig({ ...config, startTime: val })}
+                    className="w-full bg-white border-[1.5px] px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -2381,16 +2380,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                     htmlFor="endTimeInput"
                     className="block text-xs font-semibold text-[#1B241F] mb-1"
                   >
-                    Khóa sổ điểm danh
+                    Khóa sổ điểm danh (24h)
                   </label>
-                  <input
+                  <Time24Input
                     id="endTimeInput"
-                    type="time"
                     value={config.endTime}
-                    onChange={(e) =>
-                      setConfig({ ...config, endTime: e.target.value })
-                    }
-                    className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                    ariaLabel="Khóa sổ điểm danh"
+                    onChange={(val) => setConfig({ ...config, endTime: val })}
+                    className="w-full bg-white border-[1.5px] border-[#D7DCCB] px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
@@ -2399,16 +2396,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                     className="block text-xs font-semibold text-[#1B241F] mb-1"
                     title="Hạn chót giáo viên được duyệt đơn nghỉ hoặc thêm phép cho học sinh trong ngày"
                   >
-                    Hạn chót duyệt phép
+                    Hạn chót duyệt phép (24h)
                   </label>
-                  <input
+                  <Time24Input
                     id="excuseDeadlineInput"
-                    type="time"
                     value={config.excuseDeadline || '17:00'}
-                    onChange={(e) =>
-                      setConfig({ ...config, excuseDeadline: e.target.value })
-                    }
-                    className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                    ariaLabel="Hạn chót duyệt phép"
+                    onChange={(val) => setConfig({ ...config, excuseDeadline: val })}
+                    className="w-full bg-white border-[1.5px] border-[#D7DCCB] px-3 py-2 text-sm"
                   />
                 </div>
               </div>

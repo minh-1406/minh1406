@@ -99,12 +99,14 @@ interface AdminViewProps {
   onOpenLightbox: (data: any) => void;
   onLockAdmin: () => void;
   isUnion?: boolean;
+  isLockedPortal?: boolean;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
   onOpenLightbox,
   onLockAdmin,
   isUnion = false,
+  isLockedPortal = false,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>(localDateKey());
   const [classList, setClassList] = useState<string[]>([]);
@@ -624,7 +626,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
       return;
     }
 
-    const newSlug = toSchoolSlug(cleanName);
+    // Lock the school slug permanently once a school workspace has been activated
+    // so editing the school display name never alters existing QR codes or links.
+    const isAlreadyActivatedSchool = activeSchoolId && activeSchoolId !== 'default';
+    const newSlug = isAlreadyActivatedSchool ? activeSchoolId : toSchoolSlug(cleanName);
     if (!newSlug || newSlug === 'default') {
       const err = {
         type: 'error' as const,
@@ -646,7 +651,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           ? getSchoolLogo()
           : '';
 
-      // 1. Update URL to path-based /s/<slug> so Home Screen icons always launch directly into this school
+      // 1. Keep URL locked to /s/<slug> so all printed QR codes & shared links remain unchanged
       localStorage.setItem(ACTIVE_SCHOOL_STORAGE_KEY, newSlug);
       let nextUrl = buildSchoolUrl(newSlug);
       try {
@@ -660,24 +665,26 @@ export const AdminView: React.FC<AdminViewProps> = ({
         // Ignore URL replace errors
       }
 
-      // 2. Save full Vietnamese display name into the isolated school namespace (local + Firestore)
+      // 2. Save full Vietnamese display name into the locked school namespace (local + Firestore)
       setSchoolDisplayName(cleanName);
       await syncSaveSchoolDisplayName(cleanName, newSlug);
 
       // 3. Only bind a custom logo if explicitly uploaded for this school
       const hasBoundCustomLogo = Boolean(logoToBind && logoToBind.startsWith('data:image/'));
-      if (hasBoundCustomLogo) {
+      if (hasBoundCustomLogo && isSwitchingToDifferentSchool) {
         setSchoolLogo(logoToBind);
         await syncSaveSchoolLogo(logoToBind, newSlug);
       }
       setDraftSchoolLogo('');
 
-      // 4. Sync data strictly from this school's isolated Firestore namespace (loads THIS school's own logo if any)
+      // 4. Sync data strictly from this school's isolated Firestore namespace
       await syncFromFirestore(true);
 
       const successObj = {
         type: 'success' as const,
-        msg: `Đã kích hoạt hồ sơ "${cleanName}" và xuất Link riêng bên dưới! Khi mở Link/Mã QR của trường này và thêm ra Màn hình chính điện thoại, thiết bị sẽ tự giữ nguyên đúng trường, đầy đủ chức năng và Logo riêng của trường.`,
+        msg: isAlreadyActivatedSchool
+          ? `Đã cập nhật tên trường thành "${cleanName}"! Toàn bộ Link & Mã QR hiện tại (/s/${newSlug}) vẫn giữ nguyên không đổi và tự động cập nhật theo thông tin mới.`
+          : `Đã kích hoạt hồ sơ "${cleanName}" và khóa cố định Link/Mã QR riêng bên dưới! Mọi thay đổi sau này sẽ tự cập nhật trực tiếp trên chính các mã này.`,
       };
 
       if (isSwitchingToDifferentSchool || hasBoundCustomLogo) {
@@ -1249,11 +1256,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   {currentSchoolDisplayName !== 'DEFAULT' ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/40">
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#3E7C6B]" />
-                      {currentSchoolDisplayName} ({activeSchoolId})
+                      {currentSchoolDisplayName}
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40">
                       Chưa đặt tên trường riêng — Nhập tên trường và tải Logo Trường
+                    </span>
+                  )}
+                  {activeSchoolId !== 'default' && (
+                    <span
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#EEF1E7] text-[#1F3B32] border border-[#1F3B32]/30"
+                      title="Mã định danh dùng để tạo Link và Mã QR đã được khóa cứng cố định"
+                    >
+                      <Lock className="w-3 h-3 text-[#3E7C6B]" />
+                      Khóa cứng Link/QR: /s/{activeSchoolId}
                     </span>
                   )}
                   <span
@@ -1269,7 +1285,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-[#5B6A61] leading-relaxed">
-                  <b>Phân biệt Logo Hệ Thống và Logo Trường:</b> <b>Logo Hệ Thống</b> chỉ là biểu tượng mặc định chung. Khi trường tải <b>Logo Trường</b> lên hồ sơ này, mọi <b>Link riêng &amp; Mã QR</b> tạo từ trường sẽ tự động lấy đúng <b>Logo Trường</b> đưa ra Màn hình chính điện thoại và giữ nguyên toàn bộ chức năng, giao diện của địa chỉ đó.
+                  <b>Khóa cứng Link &amp; Mã QR:</b> Khi đã kích hoạt trường, mọi thay đổi trên ứng dụng (đổi tên trường, đổi logo, giờ điểm danh, danh sách lớp, mã PIN) sẽ <b>tự động cập nhật trên chính Link &amp; Mã QR cũ</b>, mã hiện tại không bao giờ thay đổi.
                 </p>
               </div>
             </div>
@@ -1290,7 +1306,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 disabled={isSavingSchool}
                 className="px-4 py-2 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs shrink-0 disabled:opacity-50"
               >
-                {isSavingSchool ? 'Đang thiết lập...' : 'Lưu Tên Trường & Kích Hoạt'}
+                {isSavingSchool
+                  ? 'Đang lưu...'
+                  : activeSchoolId !== 'default'
+                  ? 'Lưu Cập Nhật Tên Trường'
+                  : 'Lưu Tên Trường & Kích Hoạt'}
               </button>
             </form>
           </div>
@@ -1324,7 +1344,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </>
                   )}
                 </button>
-                {activeSchoolId !== 'default' && (
+                {!isLockedPortal && activeSchoolId !== 'default' && (
                   <button
                     type="button"
                     onClick={() => {

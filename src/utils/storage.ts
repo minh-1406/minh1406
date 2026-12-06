@@ -47,11 +47,9 @@ export function addMinutesToTime(timeStr: string, minutesToAdd: number): string 
 
 export function fmtTime(ts: number | undefined): string {
   if (!ts) return '—';
-  return new Date(ts).toLocaleTimeString('vi-VN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '—';
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function fmtDateVN(dateKey: string): string {

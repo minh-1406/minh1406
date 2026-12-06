@@ -20,6 +20,7 @@ import {
   syncBatchApplyClassShiftSchedules,
   syncSaveSchoolShiftSchedules,
 } from '../utils/firestoreSync';
+import { Time24Input } from './Time24Input';
 
 interface AdminShiftScheduleModalProps {
   isOpen: boolean;
@@ -293,36 +294,33 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Giờ mở ĐD
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.morning.startTime}
-                  onChange={(e) => updateShiftField('morning', 'startTime', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca sáng - Giờ mở điểm danh"
+                  onChange={(val) => updateShiftField('morning', 'startTime', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Khóa đúng giờ
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.morning.endTime}
-                  onChange={(e) => updateShiftField('morning', 'endTime', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca sáng - Khóa đúng giờ"
+                  onChange={(val) => updateShiftField('morning', 'endTime', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Hạn duyệt phép
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.morning.excuseDeadline}
-                  onChange={(e) => updateShiftField('morning', 'excuseDeadline', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca sáng - Hạn duyệt phép"
+                  onChange={(val) => updateShiftField('morning', 'excuseDeadline', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
             </div>
@@ -361,36 +359,33 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Giờ mở ĐD
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.afternoon.startTime}
-                  onChange={(e) => updateShiftField('afternoon', 'startTime', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca chiều - Giờ mở điểm danh"
+                  onChange={(val) => updateShiftField('afternoon', 'startTime', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Khóa đúng giờ
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.afternoon.endTime}
-                  onChange={(e) => updateShiftField('afternoon', 'endTime', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca chiều - Khóa đúng giờ"
+                  onChange={(val) => updateShiftField('afternoon', 'endTime', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Hạn duyệt phép
                 </label>
-                <input
-                  type="time"
+                <Time24Input
                   value={schedules.afternoon.excuseDeadline}
-                  onChange={(e) => updateShiftField('afternoon', 'excuseDeadline', e.target.value)}
-                  className="w-full bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-                  required
+                  ariaLabel="Ca chiều - Hạn duyệt phép"
+                  onChange={(val) => updateShiftField('afternoon', 'excuseDeadline', val)}
+                  className="w-full text-xs sm:text-sm"
                 />
               </div>
             </div>

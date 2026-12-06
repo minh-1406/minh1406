@@ -8,7 +8,8 @@ import {
   syncGetPendingDevices,
   syncDeletePendingDevice
 } from '../utils/firestoreSync';
-import { sSet } from '../utils/storage';
+import { sSet, fmtTime } from '../utils/storage';
+import { Time24Input } from './Time24Input';
 
 interface SpecialMonitoringSectionProps {
   roster: Student[];
@@ -96,7 +97,7 @@ export const SpecialMonitoringSection: React.FC<SpecialMonitoringSectionProps> =
                 <div>
                   <div className="font-bold text-[#1B241F]">{req.studentName} <span className="text-gray-500 font-mono font-normal">({req.studentId})</span></div>
                   <div className="text-[11px] text-gray-600 font-mono mt-0.5">Mã thiết bị (FP): {req.fingerprint.substring(0, 16)}...</div>
-                  <div className="text-[10px] text-amber-800 mt-0.5">Yêu cầu lúc: {new Date(req.requestedAt).toLocaleTimeString()}</div>
+                  <div className="text-[10px] text-amber-800 mt-0.5">Yêu cầu lúc: {fmtTime(req.requestedAt)}</div>
                 </div>
                 <div className="flex gap-2">
                   <button 
@@ -151,17 +152,27 @@ export const SpecialMonitoringSection: React.FC<SpecialMonitoringSectionProps> =
                 <span className="text-[11px] font-bold text-[#5B6A61] block">Các khung giờ điểm danh riêng:</span>
                 {rule.timeSlots.map((slot, i) => (
                   <div key={i} className="flex gap-2 items-center">
-                    <input type="time" value={slot.startTime} onChange={e => {
-                      const newSlots = [...rule.timeSlots];
-                      newSlots[i].startTime = e.target.value;
-                      updateRule({...rule, timeSlots: newSlots});
-                    }} className="p-1 border rounded bg-white text-xs" />
+                    <Time24Input
+                      value={slot.startTime}
+                      ariaLabel="Giờ bắt đầu khung giờ riêng"
+                      onChange={(val) => {
+                        const newSlots = [...rule.timeSlots];
+                        newSlots[i].startTime = val;
+                        updateRule({ ...rule, timeSlots: newSlots });
+                      }}
+                      className="bg-white text-xs px-2 py-1"
+                    />
                     <span>đến</span>
-                    <input type="time" value={slot.endTime} onChange={e => {
-                      const newSlots = [...rule.timeSlots];
-                      newSlots[i].endTime = e.target.value;
-                      updateRule({...rule, timeSlots: newSlots});
-                    }} className="p-1 border rounded bg-white text-xs" />
+                    <Time24Input
+                      value={slot.endTime}
+                      ariaLabel="Giờ kết thúc khung giờ riêng"
+                      onChange={(val) => {
+                        const newSlots = [...rule.timeSlots];
+                        newSlots[i].endTime = val;
+                        updateRule({ ...rule, timeSlots: newSlots });
+                      }}
+                      className="bg-white text-xs px-2 py-1"
+                    />
                     <button onClick={() => {
                       const newSlots = rule.timeSlots.filter((_, index) => index !== i);
                       updateRule({...rule, timeSlots: newSlots});
