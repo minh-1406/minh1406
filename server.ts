@@ -55,7 +55,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'image/png');
       res.setHeader(
         'Cache-Control',
-        req.query.v ? 'public, max-age=86400' : 'public, max-age=120'
+        req.query.v ? 'public, max-age=86400' : 'no-store, no-cache, must-revalidate'
       );
       res.send(customPng);
       return;
@@ -166,7 +166,13 @@ async function startServer() {
           template = injectSchoolMetaIntoHtml(template, meta, role, lop);
         }
 
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(template);
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+          })
+          .end(template);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         next(err);
@@ -216,7 +222,7 @@ async function startServer() {
           .status(200)
           .set({
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-cache',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
           })
           .end(html);
       } catch (err) {

@@ -15,6 +15,8 @@ import {
   setClassPin,
   setRoster,
   getSchoolId,
+  getDisplaySchoolLogo,
+  getSchoolName,
 } from '../utils/storage';
 import {
   syncSaveRoster,
@@ -40,6 +42,8 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
   isLockedPortal = false,
 }) => {
   const [schoolId, setSchoolId] = useState<string>(() => getSchoolId());
+  const [schoolLogo, setSchoolLogo] = useState<string>(() => getDisplaySchoolLogo());
+  const [schoolName, setSchoolName] = useState<string>(() => getSchoolName());
   const [lopList, setLopList] = useState<string[]>(() => getLopList());
   const [isSyncingClasses, setIsSyncingClasses] = useState<boolean>(true);
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
@@ -91,6 +95,8 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     const handleStorageUpdate = () => {
       const latestSchool = getSchoolId();
       setSchoolId((prev) => (prev !== latestSchool ? latestSchool : prev));
+      setSchoolLogo(getDisplaySchoolLogo());
+      setSchoolName(getSchoolName());
       const list = getLopList();
       setLopList(list);
       setSelectedLop((prev) => {
@@ -191,9 +197,19 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     <div className="max-w-md mx-auto my-4 bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl p-6 sm:p-7 shadow-md">
       {/* Top Header */}
       <div className="text-center mb-5">
-        <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
-          <Lock className="w-7 h-7" />
-        </div>
+        {schoolLogo ? (
+          <div className="mx-auto flex items-center justify-center mb-3">
+            <img
+              src={schoolLogo}
+              alt={schoolName && schoolName !== 'DEFAULT' ? `Logo ${schoolName}` : 'Logo trường'}
+              className="h-16 w-auto max-w-[180px] object-contain drop-shadow-xs"
+            />
+          </div>
+        ) : (
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
+            <Lock className="w-7 h-7" />
+          </div>
+        )}
         <h2 className="text-xl font-extrabold text-[#1B241F] tracking-tight">
           Xác thực Giáo viên
         </h2>

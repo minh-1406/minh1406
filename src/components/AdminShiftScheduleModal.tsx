@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Clock,
   Sun,
@@ -28,6 +28,23 @@ interface AdminShiftScheduleModalProps {
   onSaved: (summaryMsg: string) => void;
 }
 
+function extractGradeFromClassName(lop: string): string | null {
+  const cleaned = lop.trim().replace(/^lớp\s*/i, '').trim();
+  const match = cleaned.match(/^(1[0-2]|[1-9])(?=\D|$)/);
+  return match && match[1] ? match[1] : null;
+}
+
+function getInitialClassShift(lop: string): AttendanceShift {
+  const cfg = getClassConfig(lop);
+  if (cfg?.shift === 'morning' || cfg?.shift === 'afternoon') {
+    return cfg.shift;
+  }
+  if (cfg?.startTime && cfg.startTime >= '12:00') {
+    return 'afternoon';
+  }
+  return 'morning';
+}
+
 export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = ({
   isOpen,
   onClose,
@@ -40,36 +57,50 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const wasOpenRef = useRef<boolean>(false);
 
+  // Initialize draft state ONLY when modal transitions from closed -> open
+  // (prevents 3-second polling in AdminView from overwriting unsaved selections)
   useEffect(() => {
-    if (!isOpen) return;
-    const currentSchedules = getSchoolShiftSchedules();
-    setSchedules(currentSchedules);
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
 
-    const initialMap: Record<string, AttendanceShift> = {};
-    classList.forEach((lop) => {
-      const cfg = getClassConfig(lop);
-      if (cfg?.shift === 'morning' || cfg?.shift === 'afternoon') {
-        initialMap[lop] = cfg.shift;
-      } else if (cfg?.startTime && cfg.startTime >= '12:00') {
-        initialMap[lop] = 'afternoon';
-      } else {
-        initialMap[lop] = 'morning';
-      }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setSchedules(getSchoolShiftSchedules());
+
+      const initialMap: Record<string, AttendanceShift> = {};
+      classList.forEach((lop) => {
+        initialMap[lop] = getInitialClassShift(lop);
+      });
+      setClassShifts(initialMap);
+      setSearchTerm('');
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      return;
+    }
+
+    // If modal is already open and a brand-new class appears, add only missing keys
+    setClassShifts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      classList.forEach((lop) => {
+        if (!(lop in next)) {
+          next[lop] = getInitialClassShift(lop);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
     });
-    setClassShifts(initialMap);
-    setSearchTerm('');
-    setErrorMsg(null);
-    setSuccessMsg(null);
   }, [isOpen, classList]);
 
   const detectedGrades = useMemo(() => {
     const gradesSet = new Set<string>();
     classList.forEach((lop) => {
-      const match = lop.trim().match(/^(1[0-2]|[1-9])(?=\D|$)/);
-      if (match && match[1]) {
-        gradesSet.add(match[1]);
-      }
+      const g = extractGradeFromClassName(lop);
+      if (g) gradesSet.add(g);
     });
     return Array.from(gradesSet).sort((a, b) => Number(a) - Number(b));
   }, [classList]);
@@ -118,8 +149,7 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
     setClassShifts((prev) => {
       const next = { ...prev };
       classList.forEach((lop) => {
-        const match = lop.trim().match(/^(1[0-2]|[1-9])(?=\D|$)/);
-        if (match && match[1] === grade) {
+        if (extractGradeFromClassName(lop) === grade) {
           next[lop] = shift;
         }
       });
@@ -398,28 +428,41 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
           {detectedGrades.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-1 border-t border-b border-[#EFEAD8]">
               <span className="text-[11px] font-bold text-[#5B6A61] mr-1">Chọn nhanh theo khối:</span>
-              {detectedGrades.map((grade) => (
-                <div
-                  key={grade}
-                  className="inline-flex items-center gap-1 bg-[#F7F6F0] border border-[#D7DCCB] rounded-lg px-2 py-1 text-[11px]"
-                >
-                  <span className="font-extrabold text-[#1B241F]">Khối {grade}:</span>
-                  <button
-                    type="button"
-                    onClick={() => handleAssignGrade(grade, 'morning')}
-                    className="px-1.5 py-0.5 rounded bg-[#FEF7EC] hover:bg-[#FCEBD0] text-[#8C5E14] font-bold cursor-pointer"
+              {detectedGrades.map((grade) => {
+                const gradeClasses = classList.filter((lop) => extractGradeFromClassName(lop) === grade);
+                const allMorning = gradeClasses.length > 0 && gradeClasses.every((lop) => (classShifts[lop] || 'morning') === 'morning');
+                const allAfternoon = gradeClasses.length > 0 && gradeClasses.every((lop) => classShifts[lop] === 'afternoon');
+                return (
+                  <div
+                    key={grade}
+                    className="inline-flex items-center gap-1 bg-[#F7F6F0] border border-[#D7DCCB] rounded-lg px-2 py-1 text-[11px]"
                   >
-                    Sáng
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAssignGrade(grade, 'afternoon')}
-                    className="px-1.5 py-0.5 rounded bg-[#E1EEE8] hover:bg-[#CFE4DA] text-[#245346] font-bold cursor-pointer"
-                  >
-                    Chiều
-                  </button>
-                </div>
-              ))}
+                    <span className="font-extrabold text-[#1B241F]">Khối {grade}:</span>
+                    <button
+                      type="button"
+                      onClick={() => handleAssignGrade(grade, 'morning')}
+                      className={`px-1.5 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                        allMorning
+                          ? 'bg-[#C98A3B] text-white'
+                          : 'bg-[#FEF7EC] hover:bg-[#FCEBD0] text-[#8C5E14]'
+                      }`}
+                    >
+                      Sáng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAssignGrade(grade, 'afternoon')}
+                      className={`px-1.5 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                        allAfternoon
+                          ? 'bg-[#1F3B32] text-[#F4F0E4]'
+                          : 'bg-[#E1EEE8] hover:bg-[#CFE4DA] text-[#245346]'
+                      }`}
+                    >
+                      Chiều
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 

@@ -9,7 +9,8 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const VALID_ROLES = new Set(['student', 'teacher', 'admin', 'union']);
-const META_CACHE_TTL_MS = 300_000;
+const META_CACHE_TTL_MS = 30_000;
+const EMPTY_LOGO_CACHE_TTL_MS = 2_000;
 const schoolMetaCache = new Map();
 const renderedIconCache = new Map();
 
@@ -161,8 +162,11 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
   }
 
   const cached = schoolMetaCache.get(schoolId);
-  if (cached && Date.now() - cached.fetchedAt < META_CACHE_TTL_MS) {
-    return cached;
+  if (cached) {
+    const ttl = cached.logoDataUrl ? META_CACHE_TTL_MS : EMPTY_LOGO_CACHE_TTL_MS;
+    if (Date.now() - cached.fetchedAt < ttl) {
+      return cached;
+    }
   }
 
   try {
@@ -186,7 +190,7 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
       const logoHash = logoDataUrl ? quickHash(logoDataUrl) : '';
       const version = crypto
         .createHash('sha1')
-        .update(`${schoolId}|${displayName}|${logoDataUrl.length}|${logoDataUrl.slice(0, 128)}`)
+        .update(`${schoolId}|${displayName}|${logoDataUrl.length}|${logoHash}`)
         .digest('hex')
         .slice(0, 10);
 
@@ -270,12 +274,17 @@ export async function renderSchoolPngIcon(schoolId, variant) {
     const logo = await Jimp.fromBuffer(rawBuf);
 
     const size = variant === '180' ? 180 : variant === '192' ? 192 : 512;
-    const paddingRatio = variant === 'maskable-512' ? 0.16 : 0.07;
+    const needsOpaqueBg = variant === '180' || variant === 'maskable-512';
+    const paddingRatio = variant === 'maskable-512' ? 0.16 : needsOpaqueBg ? 0.07 : 0.02;
     const maxDraw = Math.max(16, Math.round(size * (1 - paddingRatio * 2)));
 
     logo.contain({ w: maxDraw, h: maxDraw });
 
-    const bg = new Jimp({ width: size, height: size, color: 0xffffffff });
+    const bg = new Jimp({
+      width: size,
+      height: size,
+      color: needsOpaqueBg ? 0xffffffff : 0x00000000,
+    });
     const offsetX = Math.round((size - logo.width) / 2);
     const offsetY = Math.round((size - logo.height) / 2);
     bg.composite(logo, offsetX, offsetY);

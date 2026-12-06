@@ -48,15 +48,31 @@ export const Header: React.FC<HeaderProps> = ({
   const [schoolId, setSchoolId] = useState<string>(getSchoolId());
   const [schoolName, setSchoolName] = useState<string>(getSchoolName());
   const [schoolLogo, setSchoolLogo] = useState<string>(getDisplaySchoolLogo());
+  const [logoLoadFailed, setLogoLoadFailed] = useState<boolean>(false);
+  const [awaitingSchoolLogoSync, setAwaitingSchoolLogoSync] = useState<boolean>(
+    () => getSchoolId() !== 'default' && !getDisplaySchoolLogo()
+  );
 
   useEffect(() => {
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
     const syncHeaderSchool = () => {
       const currentId = getSchoolId();
       const currentName = getSchoolName();
       const currentLogo = getDisplaySchoolLogo();
       setSchoolId(currentId);
       setSchoolName(currentName);
-      setSchoolLogo(currentLogo);
+      setSchoolLogo((prev) => {
+        if (prev !== currentLogo) setLogoLoadFailed(false);
+        return currentLogo;
+      });
+      if (currentId === 'default' || currentLogo) {
+        setAwaitingSchoolLogoSync(false);
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      }
       applySchoolBrandingToDocument({
         schoolId: currentId,
         schoolName: currentName,
@@ -65,13 +81,26 @@ export const Header: React.FC<HeaderProps> = ({
     };
 
     syncHeaderSchool();
+    if (getSchoolId() !== 'default' && !getDisplaySchoolLogo()) {
+      setAwaitingSchoolLogoSync(true);
+      fallbackTimer = setTimeout(() => {
+        setAwaitingSchoolLogoSync(false);
+      }, 1500);
+    }
+
     window.addEventListener('app_storage_updated', syncHeaderSchool);
+    window.addEventListener('storage', syncHeaderSchool);
     return () => {
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       window.removeEventListener('app_storage_updated', syncHeaderSchool);
+      window.removeEventListener('storage', syncHeaderSchool);
     };
   }, []);
 
-  const hasSchool = schoolName && schoolName !== 'DEFAULT';
+  const hasSchool = Boolean(
+    (schoolId && schoolId !== 'default') || (schoolName && schoolName !== 'DEFAULT')
+  );
+  const resolvedLogoSrc = !logoLoadFailed && schoolLogo ? schoolLogo : '';
 
   const getRoleBadgeLabel = (r: UserRole) => {
     const classSuffix = lockedLop ? ` • Lớp ${currentLop || lockedLop}` : '';
@@ -91,18 +120,31 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="flex justify-between items-end gap-4 flex-wrap border-b-2 border-[#1F3B32] pb-4 mb-6">
       <div className="flex items-center gap-3">
         <div
-          className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-white flex items-center justify-center shadow-xs border border-[#1F3B32]/15 shrink-0"
+          className="flex items-center justify-center shrink-0"
           title={
-            hasSchool && schoolLogo
+            hasSchool && resolvedLogoSrc
               ? `Logo riêng của ${schoolName}`
               : 'Logo Hệ Thống Điểm Danh GPS (Mặc định)'
           }
         >
-          <img
-            src={schoolLogo || logoImg}
-            alt={hasSchool && schoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
-            className="w-full h-full object-contain p-0.5"
-          />
+          {resolvedLogoSrc ? (
+            <img
+              src={resolvedLogoSrc}
+              alt={hasSchool ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
+              className="h-12 sm:h-14 w-auto max-w-[140px] object-contain drop-shadow-xs"
+              onError={() => setLogoLoadFailed(true)}
+            />
+          ) : awaitingSchoolLogoSync ? (
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[#E1EEE8] text-[#1F3B32] animate-pulse">
+              <Building2 className="w-6 h-6" />
+            </div>
+          ) : (
+            <img
+              src={logoImg}
+              alt="Logo Hệ Thống"
+              className="h-12 sm:h-14 w-auto object-contain mix-blend-multiply drop-shadow-xs"
+            />
+          )}
         </div>
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">

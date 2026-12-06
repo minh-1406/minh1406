@@ -168,11 +168,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-200/80">
                 Biểu tượng hiển thị trên màn hình điện thoại
               </span>
-              <div className="w-16 h-16 rounded-2xl bg-white p-1.5 shadow-lg flex items-center justify-center overflow-hidden border border-white/40">
+              <div className="flex items-center justify-center py-1">
                 <img
                   src={iconPreviewSrc}
                   alt={hasCustomSchoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
-                  className="w-full h-full object-contain"
+                  className={`h-16 w-auto max-w-[140px] object-contain drop-shadow-md ${
+                    hasCustomSchoolLogo ? '' : 'rounded-xl'
+                  }`}
                 />
               </div>
               <div className="text-xs font-bold text-white tracking-tight">

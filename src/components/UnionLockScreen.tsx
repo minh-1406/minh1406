@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   KeyRound,
   ArrowLeft,
@@ -9,7 +9,7 @@ import {
   Users,
   Loader2,
 } from 'lucide-react';
-import { getUnionPin } from '../utils/storage';
+import { getUnionPin, getDisplaySchoolLogo, getSchoolName } from '../utils/storage';
 import { syncSchoolSecuritySettings } from '../utils/firestoreSync';
 
 interface UnionLockScreenProps {
@@ -27,6 +27,17 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
   const [showPin, setShowPin] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [schoolLogo, setSchoolLogo] = useState<string>(() => getDisplaySchoolLogo());
+  const [schoolName, setSchoolName] = useState<string>(() => getSchoolName());
+
+  useEffect(() => {
+    const syncBrand = () => {
+      setSchoolLogo(getDisplaySchoolLogo());
+      setSchoolName(getSchoolName());
+    };
+    window.addEventListener('app_storage_updated', syncBrand);
+    return () => window.removeEventListener('app_storage_updated', syncBrand);
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,9 +67,19 @@ export const UnionLockScreen: React.FC<UnionLockScreenProps> = ({
     <div className="max-w-md mx-auto my-6 bg-[#FBFAF5] border-[1.5px] border-[#1F3B32] rounded-2xl p-6 sm:p-7 shadow-md">
       {/* Top Header */}
       <div className="text-center mb-5">
-        <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
-          <Users className="w-7 h-7" />
-        </div>
+        {schoolLogo ? (
+          <div className="mx-auto flex items-center justify-center mb-3">
+            <img
+              src={schoolLogo}
+              alt={schoolName && schoolName !== 'DEFAULT' ? `Logo ${schoolName}` : 'Logo trường'}
+              className="h-16 w-auto max-w-[180px] object-contain drop-shadow-xs"
+            />
+          </div>
+        ) : (
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1F3B32] text-[#F4F0E4] flex items-center justify-center mb-3 shadow-xs">
+            <Users className="w-7 h-7" />
+          </div>
+        )}
         <h2 className="text-xl font-extrabold text-[#1B241F] tracking-tight">
           Đoàn Trường / Ban Chấp Hành
         </h2>

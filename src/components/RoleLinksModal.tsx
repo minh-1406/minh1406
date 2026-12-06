@@ -99,38 +99,30 @@ async function renderQrWithOptionalLogo(
 
     ctx.drawImage(qrImg, 0, 0, width, width);
 
-    // Draw crisp centered white rounded square frame (~20% of QR width) + school logo
-    const badgeSize = Math.round(width * 0.22);
-    const pad = Math.round(badgeSize * 0.14);
-    const x = Math.round((width - badgeSize) / 2);
-    const y = Math.round((width - badgeSize) / 2);
-    const r = Math.round(badgeSize * 0.2);
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + badgeSize - r, y);
-    ctx.quadraticCurveTo(x + badgeSize, y, x + badgeSize, y + r);
-    ctx.lineTo(x + badgeSize, y + badgeSize - r);
-    ctx.quadraticCurveTo(x + badgeSize, y + badgeSize, x + badgeSize - r, y + badgeSize);
-    ctx.lineTo(x + r, y + badgeSize);
-    ctx.quadraticCurveTo(x, y + badgeSize, x, y + badgeSize - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#1F3B32';
-    ctx.lineWidth = Math.max(1.5, width * 0.006);
-    ctx.stroke();
-
-    const innerMax = badgeSize - pad * 2;
-    const natW = logoImg.naturalWidth || logoImg.width || innerMax;
-    const natH = logoImg.naturalHeight || logoImg.height || innerMax;
-    const scale = Math.min(innerMax / natW, innerMax / natH);
+    // Draw clean borderless soft white backdrop following the logo's natural proportions
+    const natW = logoImg.naturalWidth || logoImg.width || 100;
+    const natH = logoImg.naturalHeight || logoImg.height || 100;
+    const maxCenterSize = Math.round(width * 0.21);
+    const scale = Math.min(maxCenterSize / natW, maxCenterSize / natH);
     const drawW = Math.round(natW * scale);
     const drawH = Math.round(natH * scale);
     const drawX = Math.round((width - drawW) / 2);
     const drawY = Math.round((width - drawH) / 2);
+    const pad = Math.max(4, Math.round(maxCenterSize * 0.1));
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.ellipse(
+      width / 2,
+      width / 2,
+      drawW / 2 + pad,
+      drawH / 2 + pad,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
     ctx.drawImage(logoImg, drawX, drawY, drawW, drawH);
 
     return canvas.toDataURL('image/png');
@@ -763,11 +755,13 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
               : 'bg-[#FEF7EC] border-[#C98A3B]/40 text-[#7A521E]'
           }`}
         >
-          <div className="w-11 h-11 rounded-xl bg-white border border-[#1F3B32]/20 p-1 flex items-center justify-center shrink-0 shadow-2xs overflow-hidden">
+          <div className="flex items-center justify-center shrink-0">
             <img
               src={displaySchoolLogo || systemLogoImg}
               alt={hasCustomSchoolLogo ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
-              className="w-full h-full object-contain"
+              className={`h-12 w-auto max-w-[96px] object-contain drop-shadow-xs ${
+                !displaySchoolLogo ? 'mix-blend-multiply' : ''
+              }`}
             />
           </div>
           <div className="text-xs leading-relaxed">

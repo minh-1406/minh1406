@@ -466,7 +466,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setCurrentSchoolDisplayName(currentName);
     setCurrentSchoolLogo(currentLogo);
     const list = getLopList();
-    setClassList(list);
+    setClassList((prev) =>
+      prev.length === list.length && prev.every((item, idx) => item === list[idx]) ? prev : list
+    );
     setActiveClassDetail((prev) => {
       if (prev && list.includes(prev)) return prev;
       return list.length > 0 ? list[0] : null;
@@ -988,17 +990,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {/* Top Admin Control Bar */}
       <div className="flex justify-between items-center bg-[#1F3B32] text-[#F4F0E4] p-3.5 sm:p-4 rounded-2xl shadow-xs flex-wrap gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl overflow-hidden bg-white border border-emerald-400/40 text-emerald-300 flex items-center justify-center font-bold shrink-0">
-            {currentSchoolLogo ? (
-              <img
-                src={currentSchoolLogo}
-                alt="Logo trường"
-                className="w-full h-full object-contain p-0.5"
-              />
-            ) : (
-              <Building2 className="w-5 h-5 text-[#1F3B32]" />
-            )}
-          </div>
+          {currentSchoolLogo ? (
+            <img
+              src={currentSchoolLogo}
+              alt="Logo trường"
+              className="h-10 sm:h-11 w-auto max-w-[96px] object-contain shrink-0 drop-shadow-xs"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-xl bg-white/15 border border-emerald-400/40 text-emerald-300 flex items-center justify-center font-bold shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+          )}
           <div>
             <div className="text-sm sm:text-base font-extrabold flex items-center gap-2 flex-wrap">
               <span>{isUnion ? 'Bảng Giám Sát Đoàn Trường' : 'Bảng Điều Khiển Quản Trị Toàn Trường'}</span>
@@ -1154,15 +1156,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
               {/* Clear Visual Distinction: System Logo (Default) vs School Custom Logo */}
               <div className="flex items-start gap-2.5 shrink-0 bg-[#EEF1E7] p-2.5 rounded-2xl border border-[#D7DCCB]">
                 {/* 1. System Default Logo (Read-only) */}
-                <div className="flex flex-col items-center gap-1 w-16">
+                <div className="flex flex-col items-center gap-1 min-w-[68px]">
                   <div
                     title="Logo mặc định của hệ thống Điểm Danh GPS (chỉ dùng khi trường chưa tải Logo riêng)"
-                    className="w-14 h-14 rounded-xl bg-white border border-[#D7DCCB] flex items-center justify-center overflow-hidden opacity-85"
+                    className="h-14 flex items-center justify-center opacity-90"
                   >
                     <img
                       src={systemLogoImg}
                       alt="Logo Hệ Thống"
-                      className="w-full h-full object-contain p-1"
+                      className="h-14 w-auto object-contain mix-blend-multiply drop-shadow-xs"
                     />
                   </div>
                   <span className="text-[9px] font-bold text-[#5B6A61] text-center leading-tight">
@@ -1177,30 +1179,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                 {/* 2. School Custom Logo (Editable per school) */}
                 <div className="flex flex-col items-center gap-1.5 min-w-[78px]">
-                  <div
-                    onClick={() => schoolLogoInputRef.current?.click()}
-                    title="Bấm để tải lên Logo riêng của trường (hiển thị trên tiêu đề, Mã QR và Màn hình chính điện thoại)"
-                    className={`w-14 h-14 rounded-xl bg-white flex flex-col items-center justify-center overflow-hidden cursor-pointer shadow-2xs transition-colors group relative ${
-                      currentSchoolLogo
-                        ? 'border-2 border-[#1F3B32]'
-                        : 'border-2 border-dashed border-[#3E7C6B] hover:border-[#1F3B32]'
-                    }`}
-                  >
-                    {currentSchoolLogo ? (
+                  {currentSchoolLogo ? (
+                    <button
+                      type="button"
+                      onClick={() => schoolLogoInputRef.current?.click()}
+                      title="Bấm để đổi Logo riêng của trường (hiển thị nguyên hình dạng trên tiêu đề, Mã QR và trình duyệt)"
+                      className="h-14 flex items-center justify-center cursor-pointer hover:opacity-90 transition-opacity"
+                    >
                       <img
                         src={currentSchoolLogo}
                         alt="Logo Riêng Của Trường"
-                        className="w-full h-full object-contain p-1"
+                        className="h-14 w-auto max-w-[110px] object-contain drop-shadow-xs"
                       />
-                    ) : (
+                    </button>
+                  ) : (
+                    <div
+                      onClick={() => schoolLogoInputRef.current?.click()}
+                      title="Bấm để tải lên Logo riêng của trường (hiển thị trên tiêu đề, Mã QR và Màn hình chính điện thoại)"
+                      className="w-14 h-14 rounded-xl bg-white flex flex-col items-center justify-center overflow-hidden cursor-pointer shadow-2xs transition-colors group relative border-2 border-dashed border-[#3E7C6B] hover:border-[#1F3B32]"
+                    >
                       <div className="flex flex-col items-center justify-center text-[#3E7C6B] group-hover:text-[#1F3B32] p-1 text-center">
                         <Plus className="w-4 h-4" />
                         <span className="text-[8px] font-extrabold leading-tight mt-0.5">
                           Tải Logo
                         </span>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                   <span className="text-[9px] font-extrabold text-[#1F3B32] text-center leading-tight">
                     Logo Trường
                   </span>
@@ -1322,6 +1327,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setActiveSchoolId('default');
                       localStorage.removeItem(ACTIVE_SCHOOL_STORAGE_KEY);
                       window.location.replace('/');
                     }}

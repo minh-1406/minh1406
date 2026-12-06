@@ -72,7 +72,7 @@ export default defineConfig(() => {
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'school-pages-cache-v2',
-                networkTimeoutSeconds: 2,
+                networkTimeoutSeconds: 6,
                 expiration: {
                   maxEntries: 25,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
