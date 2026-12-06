@@ -4,6 +4,20 @@ export interface Student {
   isMonitor?: boolean;
 }
 
+export type AttendanceShift = 'morning' | 'afternoon';
+
+export interface ShiftSchedulePreset {
+  startTime: string; // "06:30"
+  endTime: string; // "07:15"
+  excuseDeadline: string; // "17:00"
+}
+
+export interface SchoolShiftSchedules {
+  morning: ShiftSchedulePreset;
+  afternoon: ShiftSchedulePreset;
+  updatedAt?: number;
+}
+
 export interface ClassConfig {
   lat: number;
   lng: number;
@@ -11,6 +25,7 @@ export interface ClassConfig {
   startTime: string; // "06:30"
   endTime: string; // "07:15"
   excuseDeadline?: string; // "17:00" - Hạn chót duyệt/xử lý đơn nghỉ phép
+  shift?: AttendanceShift; // Ca sáng hoặc Ca chiều do BGH thiết lập
 }
 
 export interface TeacherAuthState {

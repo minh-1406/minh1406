@@ -13,6 +13,9 @@ import {
   DetailedAbsenceRecord,
   ClassOperationLog,
   MonthlyReportSignoff,
+  AttendanceShift,
+  ShiftSchedulePreset,
+  SchoolShiftSchedules,
 } from '../types';
 
 export function pad(n: number): string {
@@ -843,6 +846,20 @@ export const DEFAULT_UNION_PIN = 'DoanTruong@2026!';
 export const MAX_LATE_DAYS_KEY = 'security:maxLateDays';
 export const DEFAULT_MAX_LATE_DAYS = 2; // Mặc định BGH cho phép duyệt trễ trong vòng 2 ngày
 
+export const SHIFT_SCHEDULES_KEY = 'security:shiftSchedules';
+export const DEFAULT_SHIFT_SCHEDULES: SchoolShiftSchedules = {
+  morning: {
+    startTime: '06:30',
+    endTime: '07:15',
+    excuseDeadline: '17:00',
+  },
+  afternoon: {
+    startTime: '12:45',
+    endTime: '13:30',
+    excuseDeadline: '18:00',
+  },
+};
+
 export function getMasterPin(): string {
   return sGet<string>(MASTER_PIN_KEY, DEFAULT_MASTER_PIN);
 }
@@ -869,6 +886,53 @@ export function getMaxLateDays(): number {
 export function setMaxLateDays(days: number): boolean {
   const cleanDays = Math.max(0, Math.floor(days));
   return sSet(MAX_LATE_DAYS_KEY, cleanDays);
+}
+
+function normalizeShiftPreset(
+  preset: Partial<ShiftSchedulePreset> | undefined,
+  fallback: ShiftSchedulePreset
+): ShiftSchedulePreset {
+  const isTime = (v: unknown) => typeof v === 'string' && /^\d{2}:\d{2}$/.test(v.trim());
+  return {
+    startTime: isTime(preset?.startTime) ? preset!.startTime!.trim() : fallback.startTime,
+    endTime: isTime(preset?.endTime) ? preset!.endTime!.trim() : fallback.endTime,
+    excuseDeadline: isTime(preset?.excuseDeadline) ? preset!.excuseDeadline!.trim() : fallback.excuseDeadline,
+  };
+}
+
+export function getSchoolShiftSchedules(): SchoolShiftSchedules {
+  const stored = sGet<Partial<SchoolShiftSchedules> | null>(SHIFT_SCHEDULES_KEY, null);
+  return {
+    morning: normalizeShiftPreset(stored?.morning, DEFAULT_SHIFT_SCHEDULES.morning),
+    afternoon: normalizeShiftPreset(stored?.afternoon, DEFAULT_SHIFT_SCHEDULES.afternoon),
+    updatedAt: typeof stored?.updatedAt === 'number' ? stored.updatedAt : undefined,
+  };
+}
+
+export function setSchoolShiftSchedules(schedules: SchoolShiftSchedules): boolean {
+  const normalized: SchoolShiftSchedules = {
+    morning: normalizeShiftPreset(schedules?.morning, DEFAULT_SHIFT_SCHEDULES.morning),
+    afternoon: normalizeShiftPreset(schedules?.afternoon, DEFAULT_SHIFT_SCHEDULES.afternoon),
+    updatedAt: schedules?.updatedAt || Date.now(),
+  };
+  return sSet(SHIFT_SCHEDULES_KEY, normalized);
+}
+
+export function buildClassConfigForShift(
+  existingCfg: ClassConfig | null,
+  shift: AttendanceShift,
+  schedules: SchoolShiftSchedules = getSchoolShiftSchedules()
+): ClassConfig {
+  const preset = shift === 'afternoon' ? schedules.afternoon : schedules.morning;
+  return {
+    lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : 0,
+    lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : 0,
+    radius: existingCfg?.radius && existingCfg.radius > 0 ? existingCfg.radius : 80,
+    startTime: preset.startTime,
+    endTime: preset.endTime,
+    excuseDeadline: preset.excuseDeadline,
+    shift,
+  };
 }
 
 /**

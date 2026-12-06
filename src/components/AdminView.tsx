@@ -36,11 +36,15 @@ import {
   ClassConfig,
   DayData,
   AttendanceRecord,
+  AttendanceShift,
 } from '../types';
 import {
   getLopList,
   getRoster,
   getClassConfig,
+  setClassConfig,
+  getSchoolShiftSchedules,
+  buildClassConfigForShift,
   getDayData,
   setDayData,
   fmtTime,
@@ -74,6 +78,7 @@ import {
   syncSaveMasterPin,
   syncSaveMaxLateDays,
   syncSaveRoster,
+  syncSaveClassConfig,
   syncSaveClassPin,
   syncDeleteLop,
   syncSaveSchoolDisplayName,
@@ -87,6 +92,7 @@ import { ReportsModal } from './ReportsModal';
 import { AdminFlaggedModal } from './AdminFlaggedModal';
 import { AdminExcuseAuditModal } from './AdminExcuseAuditModal';
 import { AdminLiveActivityModal } from './AdminLiveActivityModal';
+import { AdminShiftScheduleModal } from './AdminShiftScheduleModal';
 
 interface AdminViewProps {
   onOpenLightbox: (data: any) => void;
@@ -145,6 +151,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   // System Settings state (BGH)
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showShiftScheduleModal, setShowShiftScheduleModal] = useState<boolean>(false);
   const [lateDaysInput, setLateDaysInput] = useState<number>(getMaxLateDays());
   const [newMasterPin, setNewMasterPin] = useState<string>('');
   const [confirmMasterPin, setConfirmMasterPin] = useState<string>('');
@@ -167,6 +174,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [showClassMgmtModal, setShowClassMgmtModal] = useState<boolean>(false);
   const [newClassName, setNewClassName] = useState<string>('');
   const [newClassPin, setNewClassPin] = useState<string>('1234');
+  const [newClassShift, setNewClassShift] = useState<AttendanceShift>('morning');
   const [newRosterText, setNewRosterText] = useState<string>('');
   const [newFileStatus, setNewFileStatus] = useState<string>('');
   const [mgmtErrorMsg, setMgmtErrorMsg] = useState<string | null>(null);
@@ -259,6 +267,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Master School-wide File Upload state (Auto-split classes)
   const [masterFileStatus, setMasterFileStatus] = useState<string>('');
   const [masterDefaultPin, setMasterDefaultPin] = useState<string>('1234');
+  const [masterDefaultShift, setMasterDefaultShift] = useState<AttendanceShift>('morning');
   const [parsedMasterClasses, setParsedMasterClasses] = useState<{ lop: string; students: Student[] }[] | null>(null);
   const fileInputMasterRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -293,6 +302,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMgmtSuccessMsg(null);
 
     const pin = masterDefaultPin.trim() || '1234';
+    const schedules = getSchoolShiftSchedules();
     let countClasses = 0;
     let countStudents = 0;
 
@@ -307,11 +317,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setClassPin(cleanLop, pin);
         await syncSaveClassPin(cleanLop, pin);
       }
+      if (!getClassConfig(cleanLop)) {
+        const initCfg = buildClassConfigForShift(null, masterDefaultShift, schedules);
+        setClassConfig(cleanLop, initCfg);
+        await syncSaveClassConfig(cleanLop, initCfg);
+      }
       countClasses++;
       countStudents += students.length;
     }
 
-    setMgmtSuccessMsg(`Đã tự động tạo và nạp thành công ${countClasses} lớp với tổng số ${countStudents} học sinh toàn trường!`);
+    setMgmtSuccessMsg(`Đã tự động tạo và nạp thành công ${countClasses} lớp (${masterDefaultShift === 'morning' ? 'Ca sáng' : 'Ca chiều'}) với tổng số ${countStudents} học sinh toàn trường!`);
     setParsedMasterClasses(null);
     setMasterFileStatus('');
     refreshData();
@@ -349,7 +364,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setClassPin(clean, newClassPin);
     await syncSaveClassPin(clean, newClassPin);
 
-    setMgmtSuccessMsg(`Đã tạo lớp ${clean} và nạp ${parsedStudents.length} học sinh thành công! Giáo viên chủ nhiệm có thể đăng nhập ngay.`);
+    const schedules = getSchoolShiftSchedules();
+    const existingCfg = getClassConfig(clean);
+    const nextCfg = buildClassConfigForShift(existingCfg, newClassShift, schedules);
+    setClassConfig(clean, nextCfg);
+    await syncSaveClassConfig(clean, nextCfg);
+
+    setMgmtSuccessMsg(`Đã tạo lớp ${clean} (${newClassShift === 'morning' ? 'Ca sáng' : 'Ca chiều'}: ${nextCfg.startTime}–${nextCfg.endTime}) và nạp ${parsedStudents.length} học sinh thành công!`);
     setNewClassName('');
     setNewClassPin('1234');
     setNewRosterText('');
@@ -1070,6 +1091,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
           {!isUnion && (
             <button
               type="button"
+              onClick={() => setShowShiftScheduleModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs border border-emerald-400/30"
+              title="BGH thiết lập giờ điểm danh cho tất cả các lớp theo Ca sáng và Ca chiều"
+            >
+              <Clock className="w-3.5 h-3.5 text-emerald-200" />
+              <span>Giờ ĐD (Sáng/Chiều)</span>
+            </button>
+          )}
+
+          {!isUnion && (
+            <button
+              type="button"
               onClick={() => {
                 setShowSettings(!showSettings);
                 setSettingsFeedback(null);
@@ -1512,7 +1545,40 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </form>
               </div>
             </div>
-            {/* Setting 3: Old Proof Photo Cleanup */}
+            {/* Setting 3: School-wide Attendance Shift Schedule (Morning / Afternoon) */}
+            {(() => {
+              const sc = getSchoolShiftSchedules();
+              return (
+                <div className="md:col-span-2 bg-[#E1EEE8]/60 border border-[#3E7C6B]/40 rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-extrabold text-[#1B241F] flex items-center gap-1.5 uppercase tracking-wide">
+                      <Clock className="w-4 h-4 text-[#3E7C6B]" />
+                      Thiết lập giờ điểm danh cho tất cả các lớp (Ca sáng / Ca chiều)
+                    </span>
+                    <p className="text-[11px] text-[#5B6A61] leading-relaxed">
+                      Quy định giờ mở điểm danh, giờ khóa đúng giờ và hạn chót duyệt phép cho từng ca học và áp dụng đồng loạt cho các lớp (giữ nguyên tọa độ GPS của lớp).
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-bold">
+                      <span className="px-2.5 py-1 rounded-lg bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40">
+                        ☀️ Ca sáng: {sc.morning.startTime}–{sc.morning.endTime} (duyệt phép đến {sc.morning.excuseDeadline})
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-white text-[#245346] border border-[#3E7C6B]/30">
+                        🌤️ Ca chiều: {sc.afternoon.startTime}–{sc.afternoon.endTime} (duyệt phép đến {sc.afternoon.excuseDeadline})
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowShiftScheduleModal(true)}
+                    className="px-4 py-2.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs shrink-0 flex items-center justify-center gap-1.5"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Thiết lập giờ Sáng / Chiều</span>
+                  </button>
+                </div>
+              );
+            })()}
+            {/* Setting 4: Old Proof Photo Cleanup */}
             <div className="md:col-span-2 bg-white border border-[#D7DCCB] rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <span className="text-xs font-extrabold text-[#1B241F] flex items-center gap-1.5 uppercase tracking-wide">
@@ -1699,16 +1765,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </div>
 
                       {/* Mini stats bar */}
-                      <div className="mt-2.5 pt-2 border-t border-[#D7DCCB]/60 flex items-center justify-between text-[11px] text-[#5B6A61]">
-                        <span className="flex items-center gap-1">
-                          <MapPin className="w-3 h-3 text-[#3E7C6B]" />
-                          {c.cfg && c.cfg.lat !== 0 ? (
-                            <span>
-                              {c.cfg.startTime}–{c.cfg.endTime} ({c.cfg.radius}m)
+                      <div className="mt-2.5 pt-2 border-t border-[#D7DCCB]/60 flex items-center justify-between text-[11px] text-[#5B6A61] gap-2">
+                        <span className="flex items-center gap-1 flex-wrap">
+                          <MapPin className="w-3 h-3 text-[#3E7C6B] shrink-0" />
+                          {c.cfg ? (
+                            <span className="flex items-center gap-1 flex-wrap">
+                              {c.cfg.shift && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                                    c.cfg.shift === 'afternoon'
+                                      ? 'bg-[#E1EEE8] text-[#245346]'
+                                      : 'bg-[#FEF7EC] text-[#8C5E14]'
+                                  }`}
+                                >
+                                  {c.cfg.shift === 'afternoon' ? 'Ca chiều' : 'Ca sáng'}
+                                </span>
+                              )}
+                              <span>
+                                {c.cfg.startTime}–{c.cfg.endTime}
+                              </span>
+                              {c.cfg.lat !== 0 ? (
+                                <span>({c.cfg.radius}m)</span>
+                              ) : (
+                                <span className="text-amber-700 font-medium">• Chưa GPS</span>
+                              )}
                             </span>
                           ) : (
                             <span className="text-amber-700 font-medium">
-                              Chưa cài GPS
+                              Chưa cài GPS &amp; Giờ
                             </span>
                           )}
                         </span>
@@ -1764,18 +1848,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
               {/* Class GPS & Schedule Info (Read-only) */}
               <div className="p-3.5 bg-white border border-[#D7DCCB] rounded-xl">
-                <div className="text-xs font-bold text-[#1B241F] uppercase tracking-wider mb-1 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#3E7C6B]" />
-                  Thông tin Cấu hình Điểm danh &amp; GPS (Chỉ xem)
+                <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+                  <div className="text-xs font-bold text-[#1B241F] uppercase tracking-wider flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#3E7C6B]" />
+                    Thông tin Cấu hình Điểm danh &amp; GPS (Chỉ xem)
+                  </div>
+                  {currentDetailClass.cfg?.shift && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                        currentDetailClass.cfg.shift === 'afternoon'
+                          ? 'bg-[#E1EEE8] text-[#245346] border-[#3E7C6B]/30'
+                          : 'bg-[#FEF7EC] text-[#8C5E14] border-[#C98A3B]/40'
+                      }`}
+                    >
+                      {currentDetailClass.cfg.shift === 'afternoon' ? '🌤️ Ca chiều' : '☀️ Ca sáng'}
+                    </span>
+                  )}
                 </div>
-                {currentDetailClass.cfg && currentDetailClass.cfg.lat !== 0 ? (
+                {currentDetailClass.cfg ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2 text-xs text-[#1B241F] mt-2">
                     <div>
                       <span className="text-[#5B6A61]">Vị trí GPS:</span>{' '}
-                      <b>
-                        {currentDetailClass.cfg.lat.toFixed(4)},{' '}
-                        {currentDetailClass.cfg.lng.toFixed(4)}
-                      </b>
+                      {currentDetailClass.cfg.lat !== 0 ? (
+                        <b>
+                          {currentDetailClass.cfg.lat.toFixed(4)},{' '}
+                          {currentDetailClass.cfg.lng.toFixed(4)}
+                        </b>
+                      ) : (
+                        <b className="text-amber-700">GVCN chưa cài GPS</b>
+                      )}
                     </div>
                     <div>
                       <span className="text-[#5B6A61]">Bán kính:</span>{' '}
@@ -1797,7 +1898,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 ) : (
                   <div className="text-xs text-[#7A521E] mt-1">
-                    Giáo viên phụ trách chưa thiết lập vị trí GPS và khung giờ cho lớp này.
+                    Chưa thiết lập vị trí GPS và khung giờ cho lớp này. BGH có thể bấm "Giờ ĐD (Sáng/Chiều)" để áp dụng khung giờ hàng loạt.
                   </div>
                 )}
               </div>
@@ -2342,6 +2443,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
         onOpenLightbox={onOpenLightbox}
       />
 
+      {!isUnion && (
+        <AdminShiftScheduleModal
+          isOpen={showShiftScheduleModal}
+          onClose={() => setShowShiftScheduleModal(false)}
+          classList={classList}
+          onSaved={(msg) => {
+            refreshData();
+            setSchoolBannerFeedback({ type: 'success', msg });
+          }}
+        />
+      )}
+
       {/* School-wide Class & Roster Management Modal */}
       {showClassMgmtModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -2424,12 +2537,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
               {parsedMasterClasses && parsedMasterClasses.length > 0 && (
                 <div className="bg-white border border-[#3E7C6B]/30 rounded-xl p-4 space-y-3 mt-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <span className="text-xs font-bold text-[#1B241F]">
                       Xem trước ({parsedMasterClasses.length} lớp được quét):
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-[#5B6A61]">Mã PIN mặc định cho các lớp mới:</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-[#5B6A61]">Ca học mặc định:</span>
+                      <select
+                        value={masterDefaultShift}
+                        onChange={(e) => setMasterDefaultShift(e.target.value as AttendanceShift)}
+                        className="bg-[#FAF8F2] border border-[#D7DCCB] rounded-lg px-2 py-1 text-xs font-bold text-[#1B241F]"
+                      >
+                        <option value="morning">Ca sáng</option>
+                        <option value="afternoon">Ca chiều</option>
+                      </select>
+                      <span className="text-xs font-semibold text-[#5B6A61]">Mã PIN mặc định:</span>
                       <input
                         type="text"
                         value={masterDefaultPin}
@@ -2493,6 +2615,36 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       className="w-full bg-[#FAF8F2] border-[1.5px] border-[#D7DCCB] rounded-xl px-3.5 py-2 text-sm font-bold font-mono text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
                       required
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1B241F] mb-1">
+                      Ca học áp dụng khung giờ (do BGH thiết lập):
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewClassShift('morning')}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          newClassShift === 'morning'
+                            ? 'bg-[#C98A3B] text-white border-[#C98A3B]'
+                            : 'bg-[#FAF8F2] text-[#1B241F] border-[#D7DCCB]'
+                        }`}
+                      >
+                        ☀️ Ca sáng ({getSchoolShiftSchedules().morning.startTime}–{getSchoolShiftSchedules().morning.endTime})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewClassShift('afternoon')}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          newClassShift === 'afternoon'
+                            ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32]'
+                            : 'bg-[#FAF8F2] text-[#1B241F] border-[#D7DCCB]'
+                        }`}
+                      >
+                        🌤️ Ca chiều ({getSchoolShiftSchedules().afternoon.startTime}–{getSchoolShiftSchedules().afternoon.endTime})
+                      </button>
+                    </div>
                   </div>
 
                   <div>

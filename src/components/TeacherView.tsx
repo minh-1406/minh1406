@@ -66,6 +66,7 @@ import {
   format24hDateTime,
   calculateSupplementDeadline,
   clearClassAttendanceData,
+  getSchoolShiftSchedules,
 } from '../utils/storage';
 import {
   syncSaveDayData,
@@ -305,24 +306,32 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     setRosterState(currentRoster);
 
     const currentCfg = getClassConfig(selectedLop);
+    const schedules = getSchoolShiftSchedules();
     if (currentCfg) {
       setConfig({
         ...currentCfg,
         excuseDeadline: currentCfg.excuseDeadline || '17:00',
       });
-      setPendingLat(currentCfg.lat);
-      setPendingLng(currentCfg.lng);
-      setLocStatusMsg(
-        `Đã lưu: ${currentCfg.lat.toFixed(5)}, ${currentCfg.lng.toFixed(5)}`
-      );
+      if (currentCfg.lat !== 0 || currentCfg.lng !== 0) {
+        setPendingLat(currentCfg.lat);
+        setPendingLng(currentCfg.lng);
+        setLocStatusMsg(
+          `Đã lưu: ${currentCfg.lat.toFixed(5)}, ${currentCfg.lng.toFixed(5)}`
+        );
+      } else {
+        setPendingLat(null);
+        setPendingLng(null);
+        setLocStatusMsg('Chưa lấy vị trí (Đã áp dụng khung giờ theo ca từ BGH)');
+      }
     } else {
       setConfig({
         lat: 0,
         lng: 0,
         radius: 80,
-        startTime: '06:30',
-        endTime: '07:15',
-        excuseDeadline: '17:00',
+        shift: 'morning',
+        startTime: schedules.morning.startTime,
+        endTime: schedules.morning.endTime,
+        excuseDeadline: schedules.morning.excuseDeadline,
       });
       setPendingLat(null);
       setPendingLng(null);
@@ -407,6 +416,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       startTime: config.startTime || '06:30',
       endTime: config.endTime || '07:15',
       excuseDeadline: config.excuseDeadline || '17:00',
+      ...(config.shift ? { shift: config.shift } : {}),
     };
     setConfig(newCfg);
     setClassConfig(selectedLop, newCfg);
@@ -2229,10 +2239,23 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
           {/* Card 2: Cấu hình lớp */}
           <div className="bg-[#FBFAF5] border-[1.5px] border-[#D7DCCB] rounded-2xl p-5 sm:p-6 shadow-xs">
-            <h2 className="text-base font-bold text-[#1B241F] mb-1 flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-[#3E7C6B]" />
-              Cấu hình vị trí &amp; Khung giờ điểm danh của lớp {selectedLop}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h2 className="text-base font-bold text-[#1B241F] flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-[#3E7C6B]" />
+                Cấu hình vị trí &amp; Khung giờ điểm danh của lớp {selectedLop}
+              </h2>
+              {config.shift && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                    config.shift === 'afternoon'
+                      ? 'bg-[#E1EEE8] text-[#245346] border-[#3E7C6B]/30'
+                      : 'bg-[#FEF7EC] text-[#8C5E14] border-[#C98A3B]/40'
+                  }`}
+                >
+                  {config.shift === 'afternoon' ? '🌤️ Ca chiều (BGH)' : '☀️ Ca sáng (BGH)'}
+                </span>
+              )}
+            </div>
             <p className="text-xs sm:text-sm text-[#5B6A61] mb-4">
               Thiết lập một lần — Bán kính GPS này chỉ áp dụng cho <span className="font-bold text-[#1B241F]">Học sinh tự điểm danh</span>. Giáo viên (GVCN), Đoàn trường và Quản trị viên có thể thao tác quản lý, điểm danh và duyệt đơn ở <span className="font-bold text-[#3E7C6B]">bất kỳ đâu</span> không bị giới hạn vị trí hay bán kính.
             </p>
@@ -2263,6 +2286,55 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   {isGettingLoc ? 'Đang lấy...' : 'Lấy vị trí hiện tại'}
                 </button>
               </div>
+
+              {(() => {
+                const schoolShifts = getSchoolShiftSchedules();
+                return (
+                  <div className="flex flex-wrap items-center gap-2 bg-[#F7F6F0] border border-[#D7DCCB] rounded-xl px-3 py-2 text-xs">
+                    <span className="font-bold text-[#5B6A61]">
+                      Khung giờ chuẩn của BGH:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          shift: 'morning',
+                          startTime: schoolShifts.morning.startTime,
+                          endTime: schoolShifts.morning.endTime,
+                          excuseDeadline: schoolShifts.morning.excuseDeadline,
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
+                        config.shift === 'morning'
+                          ? 'bg-[#C98A3B] text-white border-[#C98A3B]'
+                          : 'bg-white text-[#8C5E14] border-[#C98A3B]/40 hover:bg-[#FEF7EC]'
+                      }`}
+                    >
+                      ☀️ Ca sáng ({schoolShifts.morning.startTime}–{schoolShifts.morning.endTime})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          shift: 'afternoon',
+                          startTime: schoolShifts.afternoon.startTime,
+                          endTime: schoolShifts.afternoon.endTime,
+                          excuseDeadline: schoolShifts.afternoon.excuseDeadline,
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
+                        config.shift === 'afternoon'
+                          ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32]'
+                          : 'bg-white text-[#245346] border-[#3E7C6B]/40 hover:bg-[#E1EEE8]'
+                      }`}
+                    >
+                      🌤️ Ca chiều ({schoolShifts.afternoon.startTime}–{schoolShifts.afternoon.endTime})
+                    </button>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>

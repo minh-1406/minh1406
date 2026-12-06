@@ -542,14 +542,20 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     const cfg = getClassConfig(selectedLop);
-    if (!cfg || cfg.lat === 0) {
+    if (!cfg) {
       setWindowInfo(
         'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.'
       );
+    } else if (cfg.lat === 0) {
+      const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
+      setWindowInfo(
+        `Khung giờ điểm danh${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.`
+      );
     } else {
       const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+      const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
       setWindowInfo(
-        `Khung giờ điểm danh đúng giờ: ${cfg.startTime} – ${cfg.endTime}. Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+10 phút). Quá ${lateEndTime} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.`
+        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+10 phút). Quá ${lateEndTime} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.`
       );
     }
 

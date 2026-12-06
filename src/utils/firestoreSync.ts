@@ -22,6 +22,8 @@ import {
   PendingDeviceRequest,
   ReportMode,
   MonthlyReportSignoff,
+  AttendanceShift,
+  SchoolShiftSchedules,
 } from '../types';
 import {
   ROSTER_LIST_KEY,
@@ -38,6 +40,9 @@ import {
   getClassLogs,
   setClassLogs,
   getClassConfig,
+  setClassConfig,
+  setSchoolShiftSchedules,
+  buildClassConfigForShift,
   localDateKey,
   localTimeKey,
   addMinutesToTime,
@@ -259,6 +264,9 @@ export async function syncSchoolSecuritySettings(force = false): Promise<void> {
           } else {
             await setDoc(cols.securityRef, { maxLateDays: DEFAULT_MAX_LATE_DAYS }, { merge: true });
             sSet(MAX_LATE_DAYS_KEY, DEFAULT_MAX_LATE_DAYS);
+          }
+          if (secData?.shiftSchedules) {
+            setSchoolShiftSchedules(secData.shiftSchedules as SchoolShiftSchedules);
           }
         } else {
           await setDoc(
@@ -1133,7 +1141,8 @@ export async function syncAtomicAttendanceUpdate(params: {
 
     // 1. Fetch latest day summary & class config in parallel to enforce closed status & time window strictly
     const [daySnap, configSnap] = await Promise.all([getDoc(dayDocRef), getDoc(configDocRef)]);
-    const remoteCfg = configSnap.exists() ? (configSnap.data() as ClassConfig) : null;
+    const remoteCfgData = configSnap.exists() ? configSnap.data() : null;
+    const remoteCfg = remoteCfgData?.config ? (remoteCfgData.config as ClassConfig) : null;
     const effectiveCfg = remoteCfg || getClassConfig(cleanLop);
 
     if (effectiveCfg && effectiveCfg.startTime && effectiveCfg.endTime) {
@@ -1381,6 +1390,76 @@ export async function syncSaveMaxLateDays(days: number): Promise<boolean> {
   } catch (e) {
     logFirestoreIssue('Error saving maxLateDays to Firestore', e);
     return false;
+  }
+}
+
+/**
+ * Save school-wide Morning / Afternoon shift schedule presets (BGH setting)
+ */
+export async function syncSaveSchoolShiftSchedules(schedules: SchoolShiftSchedules): Promise<boolean> {
+  const payload: SchoolShiftSchedules = {
+    ...schedules,
+    updatedAt: Date.now(),
+  };
+  setSchoolShiftSchedules(payload);
+
+  try {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
+    await setDoc(cols.securityRef, { shiftSchedules: payload }, { merge: true });
+    invalidateSyncCache(`security:${schoolId}`);
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error saving shiftSchedules to Firestore', e);
+    return false;
+  }
+}
+
+/**
+ * Batch-apply Morning/Afternoon attendance schedules to multiple/all classes while strictly
+ * preserving each class's existing GPS coordinates and radius.
+ */
+export async function syncBatchApplyClassShiftSchedules(
+  assignments: Array<{ lop: string; shift: AttendanceShift }>,
+  schedules: SchoolShiftSchedules
+): Promise<{ updatedCount: number }> {
+  const schoolId = getSchoolId();
+  const payload: SchoolShiftSchedules = {
+    ...schedules,
+    updatedAt: Date.now(),
+  };
+  setSchoolShiftSchedules(payload);
+
+  const pendingConfigs: Array<{ lop: string; slug: string; cfg: ClassConfig }> = [];
+  for (const item of assignments) {
+    const clean = (item.lop || '').trim();
+    if (!clean) continue;
+    const slug = lopSlug(clean);
+    const nextCfg = buildClassConfigForShift(getClassConfig(clean), item.shift, payload);
+    setClassConfig(clean, nextCfg);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    pendingConfigs.push({ lop: clean, slug, cfg: nextCfg });
+  }
+
+  try {
+    const cols = getSchoolCollections(schoolId);
+    // Commit security presets + first chunk of class configs cleanly in batches of 400
+    await setDoc(cols.securityRef, { shiftSchedules: payload }, { merge: true });
+    invalidateSyncCache(`security:${schoolId}`);
+
+    for (let i = 0; i < pendingConfigs.length; i += 400) {
+      const chunk = pendingConfigs.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach((entry) => {
+        batch.set(doc(cols.configsCol, entry.slug), { config: entry.cfg }, { merge: true });
+      });
+      await batch.commit();
+    }
+    invalidateSyncCache(`allSchool:${schoolId}`);
+    return { updatedCount: pendingConfigs.length };
+  } catch (e) {
+    logFirestoreIssue('Error batch applying class shift schedules to Firestore', e);
+    return { updatedCount: pendingConfigs.length };
   }
 }
 
@@ -1981,6 +2060,7 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
           if (d?.schoolDisplayName) sSet(SCHOOL_DISPLAY_NAME_KEY, d.schoolDisplayName);
           if (d?.schoolLogo !== undefined) sSet(SCHOOL_LOGO_KEY, d.schoolLogo || '');
           if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
+          if (d?.shiftSchedules) setSchoolShiftSchedules(d.shiftSchedules as SchoolShiftSchedules);
           onUpdate();
         }
       },
