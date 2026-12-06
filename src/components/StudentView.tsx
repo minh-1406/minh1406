@@ -39,6 +39,7 @@ import {
   stampGpsWatermarkOnPhoto,
   getSchoolAttendanceStart,
   isBeforeSchoolAttendanceStart,
+  getEffectiveLateMinutes,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
@@ -150,6 +151,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     startTime?: string;
     endTime?: string;
     lateEndTime?: string;
+    lateMinutes?: number;
   } => {
     const cfg = lop ? getClassConfig(lop) : null;
     if (!cfg || cfg.lat === 0) {
@@ -161,6 +163,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
       };
     }
 
+    const lateMinutes = getEffectiveLateMinutes(cfg);
+    const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
+
     const today = localDateKey();
     const freshDay = getDayData(lop, today);
     if (freshDay.status === 'closed') {
@@ -171,12 +176,12 @@ export const StudentView: React.FC<StudentViewProps> = ({
         shortReason: 'Giáo viên đã đóng sổ điểm danh',
         startTime: cfg.startTime,
         endTime: cfg.endTime,
-        lateEndTime: addMinutesToTime(cfg.endTime, 10),
+        lateEndTime,
+        lateMinutes,
       };
     }
 
     const nowTime = overrideNowTime || localTimeKey();
-    const lateEndTime = addMinutesToTime(cfg.endTime, 10);
     const startCfg = getSchoolAttendanceStart();
 
     if (isBeforeSchoolAttendanceStart(today, nowTime, startCfg)) {
@@ -188,6 +193,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         startTime: cfg.startTime,
         endTime: cfg.endTime,
         lateEndTime,
+        lateMinutes,
       };
     }
 
@@ -200,27 +206,34 @@ export const StudentView: React.FC<StudentViewProps> = ({
         startTime: cfg.startTime,
         endTime: cfg.endTime,
         lateEndTime,
+        lateMinutes,
       };
     }
 
     if (nowTime > lateEndTime) {
+      const lateDetail =
+        lateMinutes > 0
+          ? `hạn cuối đi muộn +${lateMinutes} phút: ${lateEndTime}`
+          : 'không áp dụng khung đi muộn';
       return {
         allowed: false,
         isLateWindow: false,
-        reason: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}, hạn cuối đi muộn +10 phút: ${lateEndTime}). Hệ thống đã khóa quyền điểm danh hộ của Ban Cán Sự!`,
+        reason: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}, ${lateDetail}). Hệ thống đã khóa quyền điểm danh hộ của Ban Cán Sự!`,
         shortReason: `Đã hết giờ điểm danh (Khóa từ sau ${lateEndTime})`,
         startTime: cfg.startTime,
         endTime: cfg.endTime,
         lateEndTime,
+        lateMinutes,
       };
     }
 
     return {
       allowed: true,
-      isLateWindow: nowTime > cfg.endTime,
+      isLateWindow: lateMinutes > 0 && nowTime > cfg.endTime,
       startTime: cfg.startTime,
       endTime: cfg.endTime,
       lateEndTime,
+      lateMinutes,
     };
   };
 
@@ -573,10 +586,15 @@ export const StudentView: React.FC<StudentViewProps> = ({
         `Khung giờ điểm danh${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
       );
     } else {
-      const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+      const lateMinutes = getEffectiveLateMinutes(cfg);
+      const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
       const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
+      const lateSegment =
+        lateMinutes > 0
+          ? `Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+${lateMinutes} phút). Quá ${lateEndTime}`
+          : `Không áp dụng khung đi muộn. Quá ${cfg.endTime}`;
       setWindowInfo(
-        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+10 phút). Quá ${lateEndTime} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
+        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. ${lateSegment} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
       );
     }
 
@@ -681,7 +699,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
     const today = localDateKey();
     const nowTime = localTimeKey();
-    const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+    const lateMinutes = getEffectiveLateMinutes(cfg);
+    const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
     const startCfg = getSchoolAttendanceStart();
 
     if (isBeforeSchoolAttendanceStart(today, nowTime, startCfg)) {
@@ -701,9 +720,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     if (nowTime > lateEndTime) {
+      const lateDetailMsg =
+        lateMinutes > 0
+          ? `Đã quá ${lateMinutes} phút sau giờ kết thúc điểm danh (${cfg.endTime}, hạn cuối điểm danh muộn: ${lateEndTime}).`
+          : `Đã hết giờ điểm danh (${cfg.endTime}, ca này không áp dụng khung đi muộn).`;
       setCheckinStatus({
         type: 'err',
-        msg: `Đã quá 10 phút sau giờ kết thúc điểm danh (${cfg.endTime}, hạn cuối điểm danh muộn: ${lateEndTime}). Hệ thống tự động xác nhận Vắng không phép. Học sinh không thể điểm danh tự động được nữa.`,
+        msg: `${lateDetailMsg} Hệ thống tự động xác nhận Vắng không phép. Học sinh không thể điểm danh tự động được nữa.`,
       });
       return;
     }
@@ -917,7 +940,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
             setCheckinStatus({
               type: 'ok',
               msg: (isLate
-                ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +10 phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m.`
+                ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m.`
                 : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m.`) + supersedeNote,
             });
           }
@@ -1452,16 +1475,30 @@ export const StudentView: React.FC<StudentViewProps> = ({
           // TH4: Đã qua giờ điểm danh hôm nay mà chưa điểm danh và chưa có đơn xin phép
           const cfg = selectedLop ? getClassConfig(selectedLop) : null;
           if (cfg?.endTime) {
-            const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+            const lateMinutes = getEffectiveLateMinutes(cfg);
+            const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
             if (nowK > lateEndTime && (!todayR || todayR.status === 'none' || todayR.status === 'absent')) {
               return (
                 <div className="p-4 bg-red-50 border-2 border-red-300 rounded-xl space-y-1.5 text-center">
                   <div className="flex items-center justify-center gap-2 text-red-900 font-extrabold text-sm">
                     <XCircle className="w-4 h-4 text-red-600" />
-                    <span>Vắng không phép (Tự động xác nhận do quá 10 phút sau khi kết thúc điểm danh)</span>
+                    <span>
+                      {lateMinutes > 0
+                        ? `Vắng không phép (Tự động xác nhận do quá ${lateMinutes} phút sau khi kết thúc điểm danh)`
+                        : 'Vắng không phép (Tự động xác nhận do đã hết giờ điểm danh)'}
+                    </span>
                   </div>
                   <p className="text-xs text-red-800 leading-relaxed font-medium">
-                    Khung giờ điểm danh đúng giờ kết thúc lúc <b>{cfg.endTime}</b> và khung đi muộn kết thúc lúc <b>{lateEndTime}</b> (+10 phút). Hệ thống đã tự động ghi nhận trạng thái <b>Vắng không phép</b>. Học sinh không thể tự điểm danh hay gửi đơn nữa, nhưng GVCN có thể trực tiếp điều chỉnh sang Vắng có phép / Nợ đơn nếu có lý do chính đáng.
+                    {lateMinutes > 0 ? (
+                      <>
+                        Khung giờ điểm danh đúng giờ kết thúc lúc <b>{cfg.endTime}</b> và khung đi muộn kết thúc lúc <b>{lateEndTime}</b> (+{lateMinutes} phút).
+                      </>
+                    ) : (
+                      <>
+                        Khung giờ điểm danh kết thúc lúc <b>{cfg.endTime}</b> (ca này không áp dụng khung đi muộn).
+                      </>
+                    )}{' '}
+                    Hệ thống đã tự động ghi nhận trạng thái <b>Vắng không phép</b>. Học sinh không thể tự điểm danh hay gửi đơn nữa, nhưng GVCN có thể trực tiếp điều chỉnh sang Vắng có phép / Nợ đơn nếu có lý do chính đáng.
                   </p>
                 </div>
               );
@@ -1881,7 +1918,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2">
               <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <span>
-                Đang trong khung <b>điểm danh muộn (+10 phút)</b>: từ <b>{monitorWindow.endTime}</b> đến <b>{monitorWindow.lateEndTime}</b>. Quá <b>{monitorWindow.lateEndTime}</b> hệ thống sẽ tự động khóa hoàn toàn cổng điểm danh hộ.
+                Đang trong khung <b>điểm danh muộn (+{monitorWindow.lateMinutes ?? 10} phút)</b>: từ <b>{monitorWindow.endTime}</b> đến <b>{monitorWindow.lateEndTime}</b>. Quá <b>{monitorWindow.lateEndTime}</b> hệ thống sẽ tự động khóa hoàn toàn cổng điểm danh hộ.
               </span>
             </div>
           ) : null}

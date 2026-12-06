@@ -45,12 +45,14 @@ import {
   setClassConfig,
   getSchoolShiftSchedules,
   buildClassConfigForShift,
+  getEffectiveLateMinutes,
   getDayData,
   setDayData,
   fmtTime,
   fmtDateVN,
   localDateKey,
   localTimeKey,
+  addMinutesToTime,
   getMasterPin,
   setMasterPin,
   getMaxLateDays,
@@ -1635,14 +1637,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       Thiết lập giờ điểm danh cho tất cả các lớp (Ca sáng / Ca chiều)
                     </span>
                     <p className="text-[11px] text-[#5B6A61] leading-relaxed">
-                      Quy định giờ mở điểm danh, giờ khóa đúng giờ và hạn chót duyệt phép cho từng ca học và áp dụng đồng loạt cho các lớp (giữ nguyên tọa độ GPS của lớp).
+                      Quy định giờ mở điểm danh, giờ khóa đúng giờ, thời gian cho phép đi muộn (phút) và hạn chót duyệt phép cho từng ca học và áp dụng đồng loạt cho các lớp (giữ nguyên tọa độ GPS của lớp).
                     </p>
                     <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-bold">
                       <span className="px-2.5 py-1 rounded-lg bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40">
-                        ☀️ Ca sáng: {sc.morning.startTime}–{sc.morning.endTime} (duyệt phép đến {sc.morning.excuseDeadline})
+                        ☀️ Ca sáng: {sc.morning.startTime}–{sc.morning.endTime} ({sc.morning.lateMinutes > 0 ? `+${sc.morning.lateMinutes}p trễ đến ${addMinutesToTime(sc.morning.endTime, sc.morning.lateMinutes)}` : 'không khung trễ'} • duyệt phép đến {sc.morning.excuseDeadline})
                       </span>
                       <span className="px-2.5 py-1 rounded-lg bg-white text-[#245346] border border-[#3E7C6B]/30">
-                        🌤️ Ca chiều: {sc.afternoon.startTime}–{sc.afternoon.endTime} (duyệt phép đến {sc.afternoon.excuseDeadline})
+                        🌤️ Ca chiều: {sc.afternoon.startTime}–{sc.afternoon.endTime} ({sc.afternoon.lateMinutes > 0 ? `+${sc.afternoon.lateMinutes}p trễ đến ${addMinutesToTime(sc.afternoon.endTime, sc.afternoon.lateMinutes)}` : 'không khung trễ'} • duyệt phép đến {sc.afternoon.excuseDeadline})
                       </span>
                     </div>
                   </div>
@@ -2026,6 +2028,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         {currentDetailClass.cfg.startTime} –{' '}
                         {currentDetailClass.cfg.endTime}
                       </b>
+                      {(() => {
+                        const lm = getEffectiveLateMinutes(currentDetailClass.cfg);
+                        return (
+                          <span className="text-[#7A521E] font-semibold">
+                            {' '}
+                            ({lm > 0 ? `+${lm}p trễ đến ${addMinutesToTime(currentDetailClass.cfg.endTime, lm)}` : 'không khung trễ'})
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div>
                       <span className="text-[#5B6A61]">Hạn duyệt phép:</span>{' '}

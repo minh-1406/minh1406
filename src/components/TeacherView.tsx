@@ -68,6 +68,7 @@ import {
   calculateSupplementDeadline,
   clearClassAttendanceData,
   getSchoolShiftSchedules,
+  getEffectiveLateMinutes,
   getSchoolAttendanceStart,
   isClassSessionBeforeAttendanceStart,
   isBeforeSchoolAttendanceStart,
@@ -124,6 +125,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     startTime: '06:30',
     endTime: '07:15',
     excuseDeadline: '17:00',
+    lateMinutes: 10,
   });
 
   // Manual Excuse Modal state
@@ -315,6 +317,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       setConfig({
         ...currentCfg,
         excuseDeadline: currentCfg.excuseDeadline || '17:00',
+        lateMinutes: getEffectiveLateMinutes(currentCfg, schedules),
       });
       if (currentCfg.lat !== 0 || currentCfg.lng !== 0) {
         setPendingLat(currentCfg.lat);
@@ -336,6 +339,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         startTime: schedules.morning.startTime,
         endTime: schedules.morning.endTime,
         excuseDeadline: schedules.morning.excuseDeadline,
+        lateMinutes: schedules.morning.lateMinutes,
       });
       setPendingLat(null);
       setPendingLng(null);
@@ -413,6 +417,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       showFeedback('Vui lòng lấy vị trí trung tâm GPS trước khi lưu.', 'error');
       return;
     }
+    const effectiveLate = getEffectiveLateMinutes(config, getSchoolShiftSchedules());
     const newCfg: ClassConfig = {
       lat: pendingLat,
       lng: pendingLng,
@@ -420,6 +425,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       startTime: config.startTime || '06:30',
       endTime: config.endTime || '07:15',
       excuseDeadline: config.excuseDeadline || '17:00',
+      lateMinutes: effectiveLate,
       ...(config.shift ? { shift: config.shift } : {}),
     };
     setConfig(newCfg);
@@ -430,7 +436,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       actorName: `GVCN Lớp ${selectedLop}`,
       actorId: 'GVCN',
       actionTitle: 'GVCN lưu cấu hình GPS & Khung giờ',
-      details: `Bán kính: ${newCfg.radius}m • Giờ mở: ${newCfg.startTime} - ${newCfg.endTime} • Hạn duyệt phép: ${newCfg.excuseDeadline}`,
+      details: `Bán kính: ${newCfg.radius}m • Giờ mở: ${newCfg.startTime} - ${newCfg.endTime} (+${effectiveLate}p trễ) • Hạn duyệt phép: ${newCfg.excuseDeadline}`,
     });
     showFeedback(`Đã lưu cấu hình vị trí & khung giờ cho lớp ${selectedLop}`);
     loadClassData();
@@ -1810,7 +1816,8 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   const schoolStartRule = getSchoolAttendanceStart();
   const isBeforeSchoolStart = isClassSessionBeforeAttendanceStart(selectedDate, currentCfg, nowKey);
 
-  const lateEndTime = addMinutesToTime(currentCfg?.endTime || '07:15', 10);
+  const lateMinutes = getEffectiveLateMinutes(currentCfg);
+  const lateEndTime = addMinutesToTime(currentCfg?.endTime || '07:15', lateMinutes);
   const isAutoLocked =
     !isBeforeSchoolStart &&
     (selectedDate !== todayKey ||
@@ -1869,10 +1876,13 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       bannerText = `Chưa đến giờ — điểm danh tự động mở lúc ${currentCfg.startTime}.`;
     } else if (nowKey <= currentCfg.endTime) {
       bannerClass = 'bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/20';
-      bannerText = `Đang mở điểm danh ĐÚNG GIỜ (${currentCfg.startTime} - ${currentCfg.endTime}). Điểm danh sau ${currentCfg.endTime} đến ${lateEndTime} sẽ tính ĐI MUỘN (+10 phút).`;
+      bannerText =
+        lateMinutes > 0
+          ? `Đang mở điểm danh ĐÚNG GIỜ (${currentCfg.startTime} - ${currentCfg.endTime}). Điểm danh sau ${currentCfg.endTime} đến ${lateEndTime} sẽ tính ĐI MUỘN (+${lateMinutes} phút).`
+          : `Đang mở điểm danh ĐÚNG GIỜ (${currentCfg.startTime} - ${currentCfg.endTime}). Ca này không áp dụng khung đi muộn, quá ${currentCfg.endTime} tự động chốt Vắng không phép.`;
     } else {
       bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/30';
-      bannerText = `Đã hết giờ điểm danh đúng giờ (${currentCfg.endTime}). Đang trong khung giờ ĐI MUỘN (+10 phút đến ${lateEndTime}). Quá ${lateEndTime} tự động chốt Vắng không phép.`;
+      bannerText = `Đã hết giờ điểm danh đúng giờ (${currentCfg.endTime}). Đang trong khung giờ ĐI MUỘN (+${lateMinutes} phút đến ${lateEndTime}). Quá ${lateEndTime} tự động chốt Vắng không phép.`;
     }
   } else {
     if (isLateExcuseActive) {
@@ -2344,49 +2354,68 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
               {(() => {
                 const schoolShifts = getSchoolShiftSchedules();
+                const currentLateMinutes = getEffectiveLateMinutes(config, schoolShifts);
+                const currentLateEnd = config.endTime
+                  ? addMinutesToTime(config.endTime, currentLateMinutes)
+                  : '—';
                 return (
-                  <div className="flex flex-wrap items-center gap-2 bg-[#F7F6F0] border border-[#D7DCCB] rounded-xl px-3 py-2 text-xs">
-                    <span className="font-bold text-[#5B6A61]">
-                      Khung giờ chuẩn của BGH:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfig((prev) => ({
-                          ...prev,
-                          shift: 'morning',
-                          startTime: schoolShifts.morning.startTime,
-                          endTime: schoolShifts.morning.endTime,
-                          excuseDeadline: schoolShifts.morning.excuseDeadline,
-                        }))
-                      }
-                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
-                        config.shift === 'morning'
-                          ? 'bg-[#C98A3B] text-white border-[#C98A3B]'
-                          : 'bg-white text-[#8C5E14] border-[#C98A3B]/40 hover:bg-[#FEF7EC]'
-                      }`}
-                    >
-                      ☀️ Ca sáng ({schoolShifts.morning.startTime}–{schoolShifts.morning.endTime})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfig((prev) => ({
-                          ...prev,
-                          shift: 'afternoon',
-                          startTime: schoolShifts.afternoon.startTime,
-                          endTime: schoolShifts.afternoon.endTime,
-                          excuseDeadline: schoolShifts.afternoon.excuseDeadline,
-                        }))
-                      }
-                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
-                        config.shift === 'afternoon'
-                          ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32]'
-                          : 'bg-white text-[#245346] border-[#3E7C6B]/40 hover:bg-[#E1EEE8]'
-                      }`}
-                    >
-                      🌤️ Ca chiều ({schoolShifts.afternoon.startTime}–{schoolShifts.afternoon.endTime})
-                    </button>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 bg-[#F7F6F0] border border-[#D7DCCB] rounded-xl px-3 py-2 text-xs">
+                      <span className="font-bold text-[#5B6A61]">
+                        Khung giờ chuẩn của BGH:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            shift: 'morning',
+                            startTime: schoolShifts.morning.startTime,
+                            endTime: schoolShifts.morning.endTime,
+                            excuseDeadline: schoolShifts.morning.excuseDeadline,
+                            lateMinutes: schoolShifts.morning.lateMinutes,
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
+                          config.shift === 'morning'
+                            ? 'bg-[#C98A3B] text-white border-[#C98A3B]'
+                            : 'bg-white text-[#8C5E14] border-[#C98A3B]/40 hover:bg-[#FEF7EC]'
+                        }`}
+                      >
+                        ☀️ Ca sáng ({schoolShifts.morning.startTime}–{schoolShifts.morning.endTime}, +{schoolShifts.morning.lateMinutes}p trễ)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            shift: 'afternoon',
+                            startTime: schoolShifts.afternoon.startTime,
+                            endTime: schoolShifts.afternoon.endTime,
+                            excuseDeadline: schoolShifts.afternoon.excuseDeadline,
+                            lateMinutes: schoolShifts.afternoon.lateMinutes,
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer border ${
+                          config.shift === 'afternoon'
+                            ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32]'
+                            : 'bg-white text-[#245346] border-[#3E7C6B]/40 hover:bg-[#E1EEE8]'
+                        }`}
+                      >
+                        🌤️ Ca chiều ({schoolShifts.afternoon.startTime}–{schoolShifts.afternoon.endTime}, +{schoolShifts.afternoon.lateMinutes}p trễ)
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-[#7A521E] bg-[#FEF7EC]/70 border border-[#C98A3B]/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-[#C98A3B] shrink-0" />
+                      <span>
+                        Thời gian cho phép đi muộn đang áp dụng (theo BGH):{' '}
+                        {currentLateMinutes > 0 ? (
+                          <b>+{currentLateMinutes} phút (đến {currentLateEnd})</b>
+                        ) : (
+                          <b>Không áp dụng khung đi muộn (khóa ngay lúc {config.endTime})</b>
+                        )}
+                      </span>
+                    </div>
                   </div>
                 );
               })()}

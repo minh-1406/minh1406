@@ -167,9 +167,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
                   <br />
                   - <b>Đúng giờ:</b> Điểm danh trong khung giờ mở lớp (ví dụ 06:30 – 07:15).
                   <br />
-                  - <b>Đi muộn:</b> Điểm danh trong vòng 10 phút sau khi kết thúc giờ mở lớp (ví dụ 07:15 – 07:25).
+                  - <b>Đi muộn:</b> Điểm danh trong khoảng thời gian cho phép đi muộn do BGH cài đặt theo từng ca (mặc định 10 phút sau giờ kết thúc).
                   <br />
-                  - <b>Vắng không phép:</b> Sau 10 phút tính từ giờ kết thúc, hệ thống tự động khóa nút và chốt Vắng không phép.
+                  - <b>Vắng không phép:</b> Sau thời gian cho phép đi muộn tính từ giờ kết thúc, hệ thống tự động khóa nút và chốt Vắng không phép.
                 </p>
               </div>
 

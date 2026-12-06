@@ -328,7 +328,7 @@ export function buildUserGuideDocument(options?: {
           subHeading('A. Học sinh tự điểm danh & Xin phép'),
           bulletPara(
             '1. Tự điểm danh GPS (1 lần/ngày):',
-            'Quét mã QR hoặc mở link lớp → Chọn đúng Lớp và nhập Mã số HS → Bấm "Điểm danh ngay" và chọn "Cho phép" truy cập vị trí (GPS). Điểm danh trong giờ mở được tính "Có mặt"; trong vòng 10 phút sau giờ kết thúc tính "Đi muộn"; quá 10 phút hệ thống khóa và tính "Vắng không phép".'
+            'Quét mã QR hoặc mở link lớp → Chọn đúng Lớp và nhập Mã số HS → Bấm "Điểm danh ngay" và chọn "Cho phép" truy cập vị trí (GPS). Điểm danh trong giờ mở được tính "Có mặt"; trong thời gian đi muộn do BGH cài đặt cho từng ca (mặc định 10 phút sau giờ kết thúc) tính "Đi muộn"; quá hạn này hệ thống khóa và tính "Vắng không phép".'
           ),
           bulletPara(
             '2. Gửi đơn xin phép nghỉ:',

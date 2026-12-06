@@ -14,7 +14,9 @@ import { AttendanceShift, SchoolShiftSchedules } from '../types';
 import {
   addMinutesToTime,
   getClassConfig,
+  getEffectiveLateMinutes,
   getSchoolShiftSchedules,
+  normalizeLateMinutes,
 } from '../utils/storage';
 import {
   syncBatchApplyClassShiftSchedules,
@@ -53,6 +55,10 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
   onSaved,
 }) => {
   const [schedules, setSchedules] = useState<SchoolShiftSchedules>(getSchoolShiftSchedules());
+  const [lateDrafts, setLateDrafts] = useState<{ morning: string; afternoon: string }>({
+    morning: String(getSchoolShiftSchedules().morning.lateMinutes),
+    afternoon: String(getSchoolShiftSchedules().afternoon.lateMinutes),
+  });
   const [classShifts, setClassShifts] = useState<Record<string, AttendanceShift>>({});
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -70,7 +76,12 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
 
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      setSchedules(getSchoolShiftSchedules());
+      const latestSchedules = getSchoolShiftSchedules();
+      setSchedules(latestSchedules);
+      setLateDrafts({
+        morning: String(latestSchedules.morning.lateMinutes),
+        afternoon: String(latestSchedules.afternoon.lateMinutes),
+      });
 
       const initialMap: Record<string, AttendanceShift> = {};
       classList.forEach((lop) => {
@@ -136,6 +147,44 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
     }));
   };
 
+  const parseLateDraft = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < 0 || num > 120) return null;
+    return num;
+  };
+
+  const handleLateDraftChange = (shift: AttendanceShift, raw: string) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLateDrafts((prev) => ({ ...prev, [shift]: raw }));
+    const parsed = parseLateDraft(raw);
+    if (parsed !== null) {
+      setSchedules((prev) => ({
+        ...prev,
+        [shift]: {
+          ...prev[shift],
+          lateMinutes: parsed,
+        },
+      }));
+    }
+  };
+
+  const handleLatePresetClick = (shift: AttendanceShift, mins: number) => {
+    const clean = normalizeLateMinutes(mins);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLateDrafts((prev) => ({ ...prev, [shift]: String(clean) }));
+    setSchedules((prev) => ({
+      ...prev,
+      [shift]: {
+        ...prev[shift],
+        lateMinutes: clean,
+      },
+    }));
+  };
+
   const handleAssignAll = (shift: AttendanceShift) => {
     const next: Record<string, AttendanceShift> = {};
     classList.forEach((lop) => {
@@ -174,6 +223,11 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
       setErrorMsg('Ca sáng: Giờ mở điểm danh phải sớm hơn giờ khóa đúng giờ.');
       return;
     }
+    const morningLate = parseLateDraft(lateDrafts.morning);
+    if (morningLate === null) {
+      setErrorMsg('Ca sáng: Thời gian cho phép đi muộn phải là số nguyên từ 0 đến 120 phút.');
+      return;
+    }
     if (!afternoon.startTime || !afternoon.endTime || !afternoon.excuseDeadline) {
       setErrorMsg('Vui lòng nhập đầy đủ giờ mở, giờ khóa và hạn duyệt phép cho Ca chiều.');
       return;
@@ -182,12 +236,31 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
       setErrorMsg('Ca chiều: Giờ mở điểm danh phải sớm hơn giờ khóa đúng giờ.');
       return;
     }
+    const afternoonLate = parseLateDraft(lateDrafts.afternoon);
+    if (afternoonLate === null) {
+      setErrorMsg('Ca chiều: Thời gian cho phép đi muộn phải là số nguyên từ 0 đến 120 phút.');
+      return;
+    }
+
+    const nextSchedules: SchoolShiftSchedules = {
+      morning: {
+        ...morning,
+        lateMinutes: morningLate,
+      },
+      afternoon: {
+        ...afternoon,
+        lateMinutes: afternoonLate,
+      },
+    };
+    setSchedules(nextSchedules);
 
     setIsSaving(true);
     try {
+      const morningLateLabel = morningLate > 0 ? `+${morningLate}p trễ` : 'không trễ';
+      const afternoonLateLabel = afternoonLate > 0 ? `+${afternoonLate}p trễ` : 'không trễ';
       if (classList.length === 0) {
-        await syncSaveSchoolShiftSchedules(schedules);
-        const msg = `Đã lưu khung giờ Ca sáng (${morning.startTime}–${morning.endTime}) & Ca chiều (${afternoon.startTime}–${afternoon.endTime}) làm mặc định cho trường.`;
+        await syncSaveSchoolShiftSchedules(nextSchedules);
+        const msg = `Đã lưu khung giờ Ca sáng (${morning.startTime}–${morning.endTime}, ${morningLateLabel}) & Ca chiều (${afternoon.startTime}–${afternoon.endTime}, ${afternoonLateLabel}) làm mặc định cho trường.`;
         setSuccessMsg(msg);
         onSaved(msg);
       } else {
@@ -195,8 +268,8 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
           lop,
           shift: classShifts[lop] || 'morning',
         }));
-        const res = await syncBatchApplyClassShiftSchedules(assignments, schedules);
-        const msg = `Đã lưu và áp dụng đồng bộ giờ điểm danh cho ${res.updatedCount} lớp (${morningCount} lớp Ca sáng ${morning.startTime}–${morning.endTime}, ${afternoonCount} lớp Ca chiều ${afternoon.startTime}–${afternoon.endTime}). Tọa độ GPS các lớp được giữ nguyên.`;
+        const res = await syncBatchApplyClassShiftSchedules(assignments, nextSchedules);
+        const msg = `Đã lưu và áp dụng đồng bộ giờ điểm danh cho ${res.updatedCount} lớp (${morningCount} lớp Ca sáng ${morning.startTime}–${morning.endTime}, ${morningLateLabel}; ${afternoonCount} lớp Ca chiều ${afternoon.startTime}–${afternoon.endTime}, ${afternoonLateLabel}). Tọa độ GPS các lớp được giữ nguyên.`;
         setSuccessMsg(msg);
         onSaved(msg);
       }
@@ -204,6 +277,9 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
       setIsSaving(false);
     }
   };
+
+  const morningLatePreview = parseLateDraft(lateDrafts.morning) ?? schedules.morning.lateMinutes;
+  const afternoonLatePreview = parseLateDraft(lateDrafts.afternoon) ?? schedules.afternoon.lateMinutes;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
@@ -241,7 +317,7 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
         <div className="bg-[#E1EEE8] border border-[#3E7C6B]/30 rounded-xl p-3 text-xs text-[#245346] flex items-start gap-2 leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-[#3E7C6B] shrink-0 mt-0.5" />
           <span>
-            Khi BGH lưu và áp dụng giờ điểm danh theo ca, hệ thống <b>chỉ cập nhật Ca học, Giờ mở, Giờ khóa sổ và Hạn duyệt phép</b>. Toàn bộ <b>vị trí GPS &amp; bán kính phòng học</b> mà GVCN đã thiết lập đều được <b>giữ nguyên tuyệt đối</b>.
+            Khi BGH lưu và áp dụng giờ điểm danh theo ca, hệ thống <b>chỉ cập nhật Ca học, Giờ mở, Giờ khóa, Thời gian đi muộn và Hạn duyệt phép</b>. Toàn bộ <b>vị trí GPS &amp; bán kính phòng học</b> mà GVCN đã thiết lập đều được <b>giữ nguyên tuyệt đối</b>.
           </span>
         </div>
 
@@ -271,10 +347,21 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                 <div>
                   <h4 className="text-sm font-extrabold text-[#1B241F]">Ca Sáng</h4>
                   <span className="text-[11px] text-[#5B6A61]">
-                    Đi muộn (+10p): đến{' '}
-                    <b className="text-[#9A6318]">
-                      {schedules.morning.endTime ? addMinutesToTime(schedules.morning.endTime, 10) : '—'}
-                    </b>
+                    {morningLatePreview > 0 ? (
+                      <>
+                        Đi muộn (+{morningLatePreview}p): đến{' '}
+                        <b className="text-[#9A6318]">
+                          {schedules.morning.endTime
+                            ? addMinutesToTime(schedules.morning.endTime, morningLatePreview)
+                            : '—'}
+                        </b>
+                      </>
+                    ) : (
+                      <>
+                        Không tính đi muộn (khóa lúc{' '}
+                        <b className="text-[#9A6318]">{schedules.morning.endTime || '—'}</b>)
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -289,7 +376,7 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Giờ mở ĐD
@@ -311,6 +398,46 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                   onChange={(val) => updateShiftField('morning', 'endTime', val)}
                   className="w-full text-xs sm:text-sm"
                 />
+              </div>
+              <div>
+                <label
+                  htmlFor="morningLateMinutesInput"
+                  className="block text-[11px] font-bold text-[#1B241F] mb-1"
+                >
+                  Thời gian trễ (phút)
+                </label>
+                <div className="relative">
+                  <input
+                    id="morningLateMinutesInput"
+                    type="number"
+                    min={0}
+                    max={120}
+                    step={1}
+                    value={lateDrafts.morning}
+                    aria-label="Ca sáng - Thời gian cho phép đi muộn (phút)"
+                    onChange={(e) => handleLateDraftChange('morning', e.target.value)}
+                    className="w-full bg-[#FAF8F2] border-[1.5px] border-[#D7DCCB] rounded-lg pl-3 pr-11 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#C98A3B]"
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#5B6A61] pointer-events-none">
+                    phút
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {[0, 5, 10, 15, 20].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => handleLatePresetClick('morning', mins)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                        morningLatePreview === mins
+                          ? 'bg-[#C98A3B] text-white border-[#C98A3B]'
+                          : 'bg-[#FAF8F2] text-[#5B6A61] border-[#D7DCCB] hover:bg-[#FEF7EC]'
+                      }`}
+                    >
+                      {mins}p
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
@@ -336,10 +463,21 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                 <div>
                   <h4 className="text-sm font-extrabold text-[#1B241F]">Ca Chiều</h4>
                   <span className="text-[11px] text-[#5B6A61]">
-                    Đi muộn (+10p): đến{' '}
-                    <b className="text-[#245346]">
-                      {schedules.afternoon.endTime ? addMinutesToTime(schedules.afternoon.endTime, 10) : '—'}
-                    </b>
+                    {afternoonLatePreview > 0 ? (
+                      <>
+                        Đi muộn (+{afternoonLatePreview}p): đến{' '}
+                        <b className="text-[#245346]">
+                          {schedules.afternoon.endTime
+                            ? addMinutesToTime(schedules.afternoon.endTime, afternoonLatePreview)
+                            : '—'}
+                        </b>
+                      </>
+                    ) : (
+                      <>
+                        Không tính đi muộn (khóa lúc{' '}
+                        <b className="text-[#245346]">{schedules.afternoon.endTime || '—'}</b>)
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -354,7 +492,7 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
                   Giờ mở ĐD
@@ -376,6 +514,46 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                   onChange={(val) => updateShiftField('afternoon', 'endTime', val)}
                   className="w-full text-xs sm:text-sm"
                 />
+              </div>
+              <div>
+                <label
+                  htmlFor="afternoonLateMinutesInput"
+                  className="block text-[11px] font-bold text-[#1B241F] mb-1"
+                >
+                  Thời gian trễ (phút)
+                </label>
+                <div className="relative">
+                  <input
+                    id="afternoonLateMinutesInput"
+                    type="number"
+                    min={0}
+                    max={120}
+                    step={1}
+                    value={lateDrafts.afternoon}
+                    aria-label="Ca chiều - Thời gian cho phép đi muộn (phút)"
+                    onChange={(e) => handleLateDraftChange('afternoon', e.target.value)}
+                    className="w-full bg-[#FAF8F2] border-[1.5px] border-[#D7DCCB] rounded-lg pl-3 pr-11 py-1.5 text-xs sm:text-sm font-bold text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#5B6A61] pointer-events-none">
+                    phút
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {[0, 5, 10, 15, 20].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => handleLatePresetClick('afternoon', mins)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                        afternoonLatePreview === mins
+                          ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32]'
+                          : 'bg-[#FAF8F2] text-[#5B6A61] border-[#D7DCCB] hover:bg-[#E1EEE8]'
+                      }`}
+                    >
+                      {mins}p
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-[#1B241F] mb-1">
@@ -487,7 +665,7 @@ export const AdminShiftScheduleModal: React.FC<AdminShiftScheduleModalProps> = (
                       <div className="text-[10px] text-[#5B6A61] flex items-center gap-1 mt-0.5">
                         <MapPin className={`w-2.5 h-2.5 shrink-0 ${hasGps ? 'text-[#3E7C6B]' : 'text-amber-600'}`} />
                         <span className="truncate">
-                          {cfg ? `${cfg.startTime}–${cfg.endTime}` : 'Chưa có giờ'}
+                          {cfg ? `${cfg.startTime}–${cfg.endTime} (+${getEffectiveLateMinutes(cfg, schedules)}p)` : 'Chưa có giờ'}
                           {!hasGps ? ' • Chưa GPS' : ''}
                         </span>
                       </div>

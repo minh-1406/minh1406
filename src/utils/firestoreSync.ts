@@ -50,6 +50,8 @@ import {
   getClassConfig,
   setClassConfig,
   setSchoolShiftSchedules,
+  getSchoolShiftSchedules,
+  getEffectiveLateMinutes,
   getSchoolAttendanceStart,
   setSchoolAttendanceStart,
   normalizeSchoolAttendanceStart,
@@ -1240,6 +1242,13 @@ export async function syncAtomicAttendanceUpdate(params: {
       getDoc(cols.securityRef),
     ]);
     const remoteSecData = secSnap.exists() ? secSnap.data() : null;
+    if (remoteSecData?.shiftSchedules) {
+      setSchoolShiftSchedules(remoteSecData.shiftSchedules as SchoolShiftSchedules);
+    }
+    const effectiveShiftSchedules = remoteSecData?.shiftSchedules
+      ? (remoteSecData.shiftSchedules as SchoolShiftSchedules)
+      : getSchoolShiftSchedules();
+
     if (remoteSecData?.attendanceStart) {
       setSchoolAttendanceStart(remoteSecData.attendanceStart as SchoolAttendanceStart);
     }
@@ -1261,7 +1270,8 @@ export async function syncAtomicAttendanceUpdate(params: {
     const effectiveCfg = remoteCfg || getClassConfig(cleanLop);
 
     if (effectiveCfg && effectiveCfg.startTime && effectiveCfg.endTime) {
-      const lateEndTime = addMinutesToTime(effectiveCfg.endTime, 10);
+      const lateMinutes = getEffectiveLateMinutes(effectiveCfg, effectiveShiftSchedules);
+      const lateEndTime = addMinutesToTime(effectiveCfg.endTime, lateMinutes);
       if (nowTime < effectiveCfg.startTime) {
         return {
           ok: false,
@@ -1273,13 +1283,17 @@ export async function syncAtomicAttendanceUpdate(params: {
         };
       }
       if (nowTime > lateEndTime) {
+        const lateDetail =
+          lateMinutes > 0
+            ? `đi muộn +${lateMinutes} phút đến ${lateEndTime}`
+            : 'không áp dụng khung đi muộn';
         return {
           ok: false,
           reasonCode: 'expired',
           message:
             params.mode === 'monitor_proxy'
-              ? `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${effectiveCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Ban Cán Sự không thể tiếp tục điểm danh hộ nữa!`
-              : `Đã quá giờ điểm danh (${effectiveCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Không thể điểm danh được nữa.`,
+              ? `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${effectiveCfg.endTime}, ${lateDetail}). Ban Cán Sự không thể tiếp tục điểm danh hộ nữa!`
+              : `Đã quá giờ điểm danh (${effectiveCfg.endTime}, ${lateDetail}). Không thể điểm danh được nữa.`,
         };
       }
     }
@@ -1373,7 +1387,8 @@ export async function syncAtomicAttendanceUpdate(params: {
     const localCfg = getClassConfig(cleanLop);
     if (localCfg && localCfg.startTime && localCfg.endTime) {
       const nowTime = localTimeKey();
-      const lateEndTime = addMinutesToTime(localCfg.endTime, 10);
+      const lateMinutes = getEffectiveLateMinutes(localCfg);
+      const lateEndTime = addMinutesToTime(localCfg.endTime, lateMinutes);
       if (nowTime < localCfg.startTime) {
         return {
           ok: false,
@@ -1382,10 +1397,14 @@ export async function syncAtomicAttendanceUpdate(params: {
         };
       }
       if (nowTime > lateEndTime) {
+        const lateDetail =
+          lateMinutes > 0
+            ? `đi muộn +${lateMinutes} phút đến ${lateEndTime}`
+            : 'không áp dụng khung đi muộn';
         return {
           ok: false,
           reasonCode: 'expired',
-          message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${localCfg.endTime}, hạn cuối đi muộn: ${lateEndTime}). Không thể điểm danh được nữa!`,
+          message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${localCfg.endTime}, ${lateDetail}). Không thể điểm danh được nữa!`,
         };
       }
     }

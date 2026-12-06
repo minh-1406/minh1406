@@ -846,17 +846,21 @@ export const DEFAULT_UNION_PIN = 'DoanTruong@2026!';
 export const MAX_LATE_DAYS_KEY = 'security:maxLateDays';
 export const DEFAULT_MAX_LATE_DAYS = 2; // Mặc định BGH cho phép duyệt trễ trong vòng 2 ngày
 
+export const DEFAULT_LATE_GRACE_MINUTES = 10;
+
 export const SHIFT_SCHEDULES_KEY = 'security:shiftSchedules';
 export const DEFAULT_SHIFT_SCHEDULES: SchoolShiftSchedules = {
   morning: {
     startTime: '06:30',
     endTime: '07:15',
     excuseDeadline: '17:00',
+    lateMinutes: DEFAULT_LATE_GRACE_MINUTES,
   },
   afternoon: {
     startTime: '12:45',
     endTime: '13:30',
     excuseDeadline: '18:00',
+    lateMinutes: DEFAULT_LATE_GRACE_MINUTES,
   },
 };
 
@@ -888,6 +892,20 @@ export function setMaxLateDays(days: number): boolean {
   return sSet(MAX_LATE_DAYS_KEY, cleanDays);
 }
 
+export function normalizeLateMinutes(
+  val: unknown,
+  fallback: number = DEFAULT_LATE_GRACE_MINUTES
+): number {
+  const num =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && val.trim() !== ''
+      ? Number(val.trim())
+      : NaN;
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(120, Math.max(0, Math.floor(num)));
+}
+
 function normalizeShiftPreset(
   preset: Partial<ShiftSchedulePreset> | undefined,
   fallback: ShiftSchedulePreset
@@ -897,6 +915,7 @@ function normalizeShiftPreset(
     startTime: isTime(preset?.startTime) ? preset!.startTime!.trim() : fallback.startTime,
     endTime: isTime(preset?.endTime) ? preset!.endTime!.trim() : fallback.endTime,
     excuseDeadline: isTime(preset?.excuseDeadline) ? preset!.excuseDeadline!.trim() : fallback.excuseDeadline,
+    lateMinutes: normalizeLateMinutes(preset?.lateMinutes, fallback.lateMinutes),
   };
 }
 
@@ -918,12 +937,34 @@ export function setSchoolShiftSchedules(schedules: SchoolShiftSchedules): boolea
   return sSet(SHIFT_SCHEDULES_KEY, normalized);
 }
 
+export function getEffectiveLateMinutes(
+  cfg?: ClassConfig | null,
+  overrideSchedules?: Partial<SchoolShiftSchedules> | null
+): number {
+  if (typeof cfg?.lateMinutes === 'number' && Number.isFinite(cfg.lateMinutes)) {
+    return normalizeLateMinutes(cfg.lateMinutes, DEFAULT_LATE_GRACE_MINUTES);
+  }
+  const inferredShift: AttendanceShift =
+    cfg?.shift === 'afternoon' || (!cfg?.shift && Boolean(cfg?.startTime && cfg.startTime >= '12:00'))
+      ? 'afternoon'
+      : 'morning';
+  const schedules = overrideSchedules
+    ? {
+        morning: normalizeShiftPreset(overrideSchedules.morning, DEFAULT_SHIFT_SCHEDULES.morning),
+        afternoon: normalizeShiftPreset(overrideSchedules.afternoon, DEFAULT_SHIFT_SCHEDULES.afternoon),
+      }
+    : getSchoolShiftSchedules();
+  return normalizeLateMinutes(schedules[inferredShift]?.lateMinutes, DEFAULT_LATE_GRACE_MINUTES);
+}
+
 export function buildClassConfigForShift(
   existingCfg: ClassConfig | null,
   shift: AttendanceShift,
   schedules: SchoolShiftSchedules = getSchoolShiftSchedules()
 ): ClassConfig {
-  const preset = shift === 'afternoon' ? schedules.afternoon : schedules.morning;
+  const rawPreset = shift === 'afternoon' ? schedules.afternoon : schedules.morning;
+  const fallback = shift === 'afternoon' ? DEFAULT_SHIFT_SCHEDULES.afternoon : DEFAULT_SHIFT_SCHEDULES.morning;
+  const preset = normalizeShiftPreset(rawPreset, fallback);
   return {
     lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : 0,
     lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : 0,
@@ -932,6 +973,7 @@ export function buildClassConfigForShift(
     endTime: preset.endTime,
     excuseDeadline: preset.excuseDeadline,
     shift,
+    lateMinutes: preset.lateMinutes,
   };
 }
 
@@ -1017,7 +1059,8 @@ export function isClassSessionBeforeAttendanceStart(
     return true;
   }
   if (classCfg?.endTime) {
-    const classLateEnd = addMinutesToTime(classCfg.endTime, 10);
+    const lateMinutes = getEffectiveLateMinutes(classCfg);
+    const classLateEnd = addMinutesToTime(classCfg.endTime, lateMinutes);
     if (classLateEnd < rule.startTime) {
       return true;
     }

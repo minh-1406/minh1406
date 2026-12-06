@@ -10,6 +10,7 @@ export interface ShiftSchedulePreset {
   startTime: string; // "06:30"
   endTime: string; // "07:15"
   excuseDeadline: string; // "17:00"
+  lateMinutes: number; // Thời gian cho phép đi muộn (phút), mặc định 10
 }
 
 export interface SchoolShiftSchedules {
@@ -33,6 +34,7 @@ export interface ClassConfig {
   endTime: string; // "07:15"
   excuseDeadline?: string; // "17:00" - Hạn chót duyệt/xử lý đơn nghỉ phép
   shift?: AttendanceShift; // Ca sáng hoặc Ca chiều do BGH thiết lập
+  lateMinutes?: number; // Thời gian cho phép đi muộn (phút) theo ca học BGH cài đặt
 }
 
 export interface TeacherAuthState {
