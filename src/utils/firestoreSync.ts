@@ -5,13 +5,20 @@ import {
   getDocs,
   setDoc,
   deleteDoc,
-  onSnapshot,
   runTransaction,
   query,
   where,
   writeBatch,
+} from 'firebase/firestore/lite';
+import {
+  collection as rtCollection,
+  doc as rtDoc,
+  onSnapshot,
+  query as rtQuery,
+  where as rtWhere,
+  enableNetwork,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, dbLite, probeWatchStreamSupport, resetWatchProbeCache } from '../lib/firebase';
 import {
   Student,
   ClassConfig,
@@ -58,10 +65,22 @@ import {
 
 const READ_SYNC_TTL_MS = 20_000;
 const QUOTA_COOLDOWN_MS = 60_000;
+const OFFLINE_COOLDOWN_MS = 4_000;
 const inFlightSyncMap = new Map<string, Promise<unknown>>();
 const lastSuccessSyncAtMap = new Map<string, number>();
 let quotaCooldownUntil = 0;
+let offlineCooldownUntil = 0;
+let syncIssueSeq = 0;
 let lastWarnLogAt = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    offlineCooldownUntil = 0;
+    lastSuccessSyncAtMap.clear();
+    resetWatchProbeCache();
+    enableNetwork(db).catch(() => {});
+  });
+}
 
 function isQuotaExceededError(err: unknown): boolean {
   const code = (err as { code?: string })?.code || '';
@@ -73,17 +92,22 @@ function isQuotaExceededError(err: unknown): boolean {
 }
 
 function isOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
   const code = (err as { code?: string })?.code || '';
   const msg = String((err as { message?: string })?.message || err || '');
   return (
     code === 'unavailable' ||
-    /client is offline|could not reach cloud firestore backend|failed to get document because the client is offline/i.test(
+    code === 'deadline-exceeded' ||
+    /client is offline|could not reach cloud firestore backend|failed to get document because the client is offline|request failed with error:\s*undefined|failed to fetch|networkerror|load failed|aborted/i.test(
       msg
     )
   );
 }
 
 function logFirestoreIssue(context: string, err: unknown): void {
+  syncIssueSeq += 1;
   if (isQuotaExceededError(err)) {
     quotaCooldownUntil = Math.max(quotaCooldownUntil, Date.now() + QUOTA_COOLDOWN_MS);
     const now = Date.now();
@@ -96,7 +120,7 @@ function logFirestoreIssue(context: string, err: unknown): void {
     return;
   }
   if (isOfflineError(err)) {
-    quotaCooldownUntil = Math.max(quotaCooldownUntil, Date.now() + 10_000);
+    offlineCooldownUntil = Math.max(offlineCooldownUntil, Date.now() + OFFLINE_COOLDOWN_MS);
     const now = Date.now();
     if (now - lastWarnLogAt > 15_000) {
       lastWarnLogAt = now;
@@ -129,7 +153,7 @@ async function runDeduplicatedSync<T>(
   const ttlMs = options?.ttlMs ?? READ_SYNC_TTL_MS;
   const now = Date.now();
 
-  if (!force && now < quotaCooldownUntil) {
+  if (!force && (now < quotaCooldownUntil || now < offlineCooldownUntil)) {
     return fallbackValue();
   }
 
@@ -145,10 +169,13 @@ async function runDeduplicatedSync<T>(
     return existing;
   }
 
+  const issueSnapshot = syncIssueSeq;
   const task = (async () => {
     try {
       const res = await fn();
-      lastSuccessSyncAtMap.set(cacheKey, Date.now());
+      if (syncIssueSeq === issueSnapshot) {
+        lastSuccessSyncAtMap.set(cacheKey, Date.now());
+      }
       return res;
     } finally {
       inFlightSyncMap.delete(cacheKey);
@@ -159,20 +186,34 @@ async function runDeduplicatedSync<T>(
   return task;
 }
 
-// Dynamic school-isolated collection and document references
+// Dynamic school-isolated collection and document references (REST-backed Firestore Lite)
 function getSchoolCollections(customSchoolId?: string) {
   const schoolId = customSchoolId || getSchoolId();
   return {
-    classesCol: collection(db, `school_${schoolId}_classes`),
-    rostersCol: collection(db, `school_${schoolId}_rosters`),
-    configsCol: collection(db, `school_${schoolId}_configs`),
-    daysCol: collection(db, `school_${schoolId}_days`),
-    checkinsCol: collection(db, `school_${schoolId}_checkins`),
-    securityRef: doc(db, `school_${schoolId}_security`, 'settings'),
-    classIndexRef: doc(db, `school_${schoolId}_security`, 'classIndex'),
-    pinsCol: collection(db, `school_${schoolId}_pins`),
-    specialRulesCol: collection(db, `school_${schoolId}_special_rules`),
-    pendingDevicesCol: collection(db, `school_${schoolId}_pending_devices`),
+    classesCol: collection(dbLite, `school_${schoolId}_classes`),
+    rostersCol: collection(dbLite, `school_${schoolId}_rosters`),
+    configsCol: collection(dbLite, `school_${schoolId}_configs`),
+    daysCol: collection(dbLite, `school_${schoolId}_days`),
+    checkinsCol: collection(dbLite, `school_${schoolId}_checkins`),
+    securityRef: doc(dbLite, `school_${schoolId}_security`, 'settings'),
+    classIndexRef: doc(dbLite, `school_${schoolId}_security`, 'classIndex'),
+    pinsCol: collection(dbLite, `school_${schoolId}_pins`),
+    specialRulesCol: collection(dbLite, `school_${schoolId}_special_rules`),
+    pendingDevicesCol: collection(dbLite, `school_${schoolId}_pending_devices`),
+  };
+}
+
+// Realtime Firestore references (Full SDK, used ONLY after probeWatchStreamSupport succeeds)
+function getSchoolRealtimeCollections(customSchoolId?: string) {
+  const schoolId = customSchoolId || getSchoolId();
+  return {
+    classesCol: rtCollection(db, `school_${schoolId}_classes`),
+    rostersCol: rtCollection(db, `school_${schoolId}_rosters`),
+    configsCol: rtCollection(db, `school_${schoolId}_configs`),
+    daysCol: rtCollection(db, `school_${schoolId}_days`),
+    checkinsCol: rtCollection(db, `school_${schoolId}_checkins`),
+    securityRef: rtDoc(db, `school_${schoolId}_security`, 'settings'),
+    pinsCol: rtCollection(db, `school_${schoolId}_pins`),
   };
 }
 
@@ -1254,8 +1295,8 @@ export async function syncAtomicAttendanceUpdate(params: {
       return dayConflict;
     }
 
-    // 2. Atomic Transaction strictly on THIS student's sharded checkin document
-    const txResult = await runTransaction(db, async (tx): Promise<AtomicAttendanceResult> => {
+    // 2. Atomic Transaction strictly on THIS student's sharded checkin document (REST-backed)
+    const txResult = await runTransaction(dbLite, async (tx): Promise<AtomicAttendanceResult> => {
       const snap = await tx.get(checkinDocRef);
       const shardData = snap.exists() ? (snap.data() as ShardedCheckinDoc) : null;
       const isShardDeleted = Boolean(shardData && dayDeletedAt >= (shardData.updatedAt || 0));
@@ -1553,7 +1594,7 @@ export async function syncBatchApplyClassShiftSchedules(
 
     for (let i = 0; i < pendingConfigs.length; i += 400) {
       const chunk = pendingConfigs.slice(i, i + 400);
-      const batch = writeBatch(db);
+      const batch = writeBatch(dbLite);
       chunk.forEach((entry) => {
         batch.set(doc(cols.configsCol, entry.slug), { config: entry.cfg }, { merge: true });
       });
@@ -2000,7 +2041,7 @@ export async function syncCleanupOldPhotosOnly(
     // Commit in batches of 400 to respect Firestore 500-op batch limit
     for (let i = 0; i < pendingOps.length; i += 400) {
       const chunk = pendingOps.slice(i, i + 400);
-      const batch = writeBatch(db);
+      const batch = writeBatch(dbLite);
       chunk.forEach((op) => {
         batch.set(op.ref, op.data, { merge: true });
       });
@@ -2081,6 +2122,7 @@ export async function syncDeleteLop(lop: string): Promise<void> {
 /**
  * Setup real-time listener for a SINGLE class and date (used by TeacherView).
  * Combines daysCol doc + sharded checkinsCol for that class & date.
+ * Automatically falls back to lightweight REST polling if WebChannel Listen/channel is blocked.
  */
 export function subscribeDayData(
   lop: string,
@@ -2091,241 +2133,313 @@ export function subscribeDayData(
   if (!clean || !date) return () => {};
   const slug = lopSlug(clean);
   const docId = `${slug}_${date}`;
-  const cols = getSchoolCollections();
+
+  let disposed = false;
+  let unsubDay: (() => void) | null = null;
+  let unsubCheckins: (() => void) | null = null;
+  let pollTimer: number | null = null;
 
   let latestBaseDay: DayData = sGet<DayData>(`day:${slug}:${date}`, { status: 'open', records: {} });
   let latestCheckins: ShardedCheckinDoc[] = [];
 
   const emitMerged = () => {
+    if (disposed) return;
     const merged = mergeDayWithCheckins(latestBaseDay, latestCheckins);
     sSet(`day:${slug}:${date}`, merged);
     onUpdate(merged);
   };
 
-  const unsubDay = onSnapshot(
-    doc(cols.daysCol, docId),
-    (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        latestBaseDay = {
-          status: data.status || 'open',
-          closedAt: data.closedAt,
-          records: data.records || {},
-          deletedAt: data.deletedAt || undefined,
-          dailyReportSignoff: data.dailyReportSignoff || undefined,
-        };
-        emitMerged();
-      }
-    },
-    (err) => {
-      logFirestoreIssue('Day data snapshot error', err);
-    }
-  );
+  void (async () => {
+    const canStream = await probeWatchStreamSupport();
+    if (disposed) return;
 
-  const checkinsQuery = query(
-    cols.checkinsCol,
-    where('lop', '==', clean),
-    where('date', '==', date)
-  );
-  const unsubCheckins = onSnapshot(
-    checkinsQuery,
-    (snap) => {
-      const next: ShardedCheckinDoc[] = [];
-      snap.forEach((d) => next.push(d.data() as ShardedCheckinDoc));
-      latestCheckins = next;
-      emitMerged();
-    },
-    (err) => {
-      logFirestoreIssue('Checkins snapshot error', err);
-    }
-  );
-
-  return () => {
-    unsubDay();
-    unsubCheckins();
-  };
-}
-
-/**
- * Setup real-time listener for ALL school data (Used ONLY by authenticated Admin / Union)
- */
-export function subscribeAllSchoolData(onUpdate: () => void): () => void {
-  const cols = getSchoolCollections();
-  const unsubs: (() => void)[] = [];
-
-  // 1. Master PIN & System Settings snapshot listener
-  try {
-    const unsubSec = onSnapshot(
-      cols.securityRef,
-      (snap) => {
-        if (snap.exists()) {
-          const d = snap.data();
-          if (d?.masterPin) sSet(MASTER_PIN_KEY, d.masterPin);
-          if (d?.schoolDisplayName) sSet(SCHOOL_DISPLAY_NAME_KEY, d.schoolDisplayName);
-          if (d?.schoolLogo !== undefined) sSet(SCHOOL_LOGO_KEY, d.schoolLogo || '');
-          if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
-          if (d?.shiftSchedules) setSchoolShiftSchedules(d.shiftSchedules as SchoolShiftSchedules);
-          if (d?.attendanceStart) setSchoolAttendanceStart(d.attendanceStart as SchoolAttendanceStart);
-          onUpdate();
-        }
-      },
-      (err) => logFirestoreIssue('Security sync error', err)
-    );
-    unsubs.push(unsubSec);
-  } catch (e) {
-    logFirestoreIssue('Error attaching security snapshot listener', e);
-  }
-
-  // 2. Class PINs snapshot listener
-  try {
-    const unsubPins = onSnapshot(
-      cols.pinsCol,
-      (snap) => {
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data && data.pin !== undefined && data.pin !== null && String(data.pin).trim()) {
-            sSet('classPin:' + d.id, String(data.pin).trim());
-          }
-        });
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Pins sync error', err)
-    );
-    unsubs.push(unsubPins);
-  } catch (e) {
-    logFirestoreIssue('Error attaching pins snapshot listener', e);
-  }
-
-  // 3. Classes list & operation logs snapshot
-  try {
-    const unsubClasses = onSnapshot(
-      cols.classesCol,
-      (snap) => {
-        const lopList: string[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data && data.lop) lopList.push(data.lop);
-          if (data && Array.isArray(data.logs)) sSet('classLogs:' + d.id, data.logs);
-        });
-        lopList.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-        sSet(ROSTER_LIST_KEY, lopList);
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Classes sync error', err)
-    );
-    unsubs.push(unsubClasses);
-  } catch (e) {
-    logFirestoreIssue('Error attaching classes snapshot listener', e);
-  }
-
-  // 4. Rosters snapshot
-  try {
-    const unsubRosters = onSnapshot(
-      cols.rostersCol,
-      (snap) => {
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data && data.students) sSet('roster:' + d.id, data.students);
-        });
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Rosters sync error', err)
-    );
-    unsubs.push(unsubRosters);
-  } catch (e) {
-    logFirestoreIssue('Error attaching rosters snapshot listener', e);
-  }
-
-  // 5. Configs snapshot
-  try {
-    const unsubConfigs = onSnapshot(
-      cols.configsCol,
-      (snap) => {
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data && data.config) sSet('classConfig:' + d.id, data.config);
-          if (data && data.reportConfirmations) sSet('reportConfirmations:' + d.id, data.reportConfirmations);
-        });
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Configs sync error', err)
-    );
-    unsubs.push(unsubConfigs);
-  } catch (e) {
-    logFirestoreIssue('Error attaching configs snapshot listener', e);
-  }
-
-  // Track base days & today's sharded checkins so Admin/Union stays synced in real time
-  let todayCheckinsMap: Record<string, ShardedCheckinDoc[]> = {};
-
-  // 6. Days snapshot
-  try {
-    const unsubDays = onSnapshot(
-      cols.daysCol,
-      (snap) => {
-        const todayStr = localDateKey();
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data && data.lop && data.date) {
-            const slug = lopSlug(data.lop);
-            let dayData: DayData = {
+    if (canStream) {
+      const cols = getSchoolRealtimeCollections();
+      unsubDay = onSnapshot(
+        rtDoc(cols.daysCol, docId),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            latestBaseDay = {
               status: data.status || 'open',
-              closedAt: data.closedAt || undefined,
+              closedAt: data.closedAt,
               records: data.records || {},
               deletedAt: data.deletedAt || undefined,
               dailyReportSignoff: data.dailyReportSignoff || undefined,
             };
-            if (data.date === todayStr && todayCheckinsMap[slug]) {
-              dayData = mergeDayWithCheckins(dayData, todayCheckinsMap[slug]);
-            }
-            sSet(`day:${slug}:${data.date}`, dayData);
+            emitMerged();
           }
-        });
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Days sync error', err)
-    );
-    unsubs.push(unsubDays);
-  } catch (e) {
-    logFirestoreIssue('Error attaching days snapshot listener', e);
-  }
+        },
+        (err) => {
+          logFirestoreIssue('Day data snapshot error', err);
+        }
+      );
 
-  // 7. Today's sharded checkins listener for Admin/Union real-time updates
-  try {
-    const todayStr = localDateKey();
-    const unsubTodayCheckins = onSnapshot(
-      query(cols.checkinsCol, where('date', '==', todayStr)),
-      (snap) => {
-        const bySlug: Record<string, ShardedCheckinDoc[]> = {};
-        snap.forEach((d) => {
-          const item = d.data() as ShardedCheckinDoc;
-          if (item && item.lop) {
-            const sl = lopSlug(item.lop);
-            if (!bySlug[sl]) bySlug[sl] = [];
-            bySlug[sl].push(item);
-          }
-        });
-        todayCheckinsMap = bySlug;
+      const checkinsQuery = rtQuery(
+        cols.checkinsCol,
+        rtWhere('lop', '==', clean),
+        rtWhere('date', '==', date)
+      );
+      unsubCheckins = onSnapshot(
+        checkinsQuery,
+        (snap) => {
+          const next: ShardedCheckinDoc[] = [];
+          snap.forEach((d) => next.push(d.data() as ShardedCheckinDoc));
+          latestCheckins = next;
+          emitMerged();
+        },
+        (err) => {
+          logFirestoreIssue('Checkins snapshot error', err);
+        }
+      );
+      return;
+    }
 
-        Object.entries(bySlug).forEach(([slug, items]) => {
-          const existingLocal = sGet<DayData>(`day:${slug}:${todayStr}`, { status: 'open', records: {} });
-          const merged = mergeDayWithCheckins(existingLocal, items);
-          sSet(`day:${slug}:${todayStr}`, merged);
-        });
-        onUpdate();
-      },
-      (err) => logFirestoreIssue('Today checkins sync error', err)
-    );
-    unsubs.push(unsubTodayCheckins);
-  } catch (e) {
-    logFirestoreIssue('Error attaching today checkins snapshot listener', e);
-  }
+    const pullRest = async () => {
+      if (disposed || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      const day = await syncGetDayData(clean, date);
+      if (!disposed) onUpdate(day);
+    };
+    void pullRest();
+    if (typeof window !== 'undefined') {
+      pollTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void pullRest();
+        }
+      }, 15_000);
+    }
+  })();
 
   return () => {
+    disposed = true;
+    if (pollTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(pollTimer);
+    }
+    if (unsubDay) unsubDay();
+    if (unsubCheckins) unsubCheckins();
+  };
+}
+
+/**
+ * Setup real-time listener for ALL school data (Used ONLY by authenticated Admin / Union).
+ * Gates onSnapshot behind probeWatchStreamSupport and falls back cleanly to visible-tab REST sync.
+ */
+export function subscribeAllSchoolData(onUpdate: () => void): () => void {
+  let disposed = false;
+  const unsubs: (() => void)[] = [];
+  let pollTimer: number | null = null;
+
+  void (async () => {
+    const canStream = await probeWatchStreamSupport();
+    if (disposed) return;
+
+    if (!canStream) {
+      const pullRest = async () => {
+        if (disposed || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+        await syncFromFirestore(true);
+        if (!disposed) onUpdate();
+      };
+      void pullRest();
+      if (typeof window !== 'undefined') {
+        pollTimer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void pullRest();
+          }
+        }, 25_000);
+      }
+      return;
+    }
+
+    const cols = getSchoolRealtimeCollections();
+
+    // 1. Master PIN & System Settings snapshot listener
+    try {
+      const unsubSec = onSnapshot(
+        cols.securityRef,
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data();
+            if (d?.masterPin) sSet(MASTER_PIN_KEY, d.masterPin);
+            if (d?.schoolDisplayName) sSet(SCHOOL_DISPLAY_NAME_KEY, d.schoolDisplayName);
+            if (d?.schoolLogo !== undefined) sSet(SCHOOL_LOGO_KEY, d.schoolLogo || '');
+            if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
+            if (d?.shiftSchedules) setSchoolShiftSchedules(d.shiftSchedules as SchoolShiftSchedules);
+            if (d?.attendanceStart) setSchoolAttendanceStart(d.attendanceStart as SchoolAttendanceStart);
+            onUpdate();
+          }
+        },
+        (err) => logFirestoreIssue('Security sync error', err)
+      );
+      unsubs.push(unsubSec);
+    } catch (e) {
+      logFirestoreIssue('Error attaching security snapshot listener', e);
+    }
+
+    // 2. Class PINs snapshot listener
+    try {
+      const unsubPins = onSnapshot(
+        cols.pinsCol,
+        (snap) => {
+          snap.forEach((d) => {
+            const data = d.data();
+            if (data && data.pin !== undefined && data.pin !== null && String(data.pin).trim()) {
+              sSet('classPin:' + d.id, String(data.pin).trim());
+            }
+          });
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Pins sync error', err)
+      );
+      unsubs.push(unsubPins);
+    } catch (e) {
+      logFirestoreIssue('Error attaching pins snapshot listener', e);
+    }
+
+    // 3. Classes list & operation logs snapshot
+    try {
+      const unsubClasses = onSnapshot(
+        cols.classesCol,
+        (snap) => {
+          const lopList: string[] = [];
+          snap.forEach((d) => {
+            const data = d.data();
+            if (data && data.lop) lopList.push(data.lop);
+            if (data && Array.isArray(data.logs)) sSet('classLogs:' + d.id, data.logs);
+          });
+          lopList.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+          sSet(ROSTER_LIST_KEY, lopList);
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Classes sync error', err)
+      );
+      unsubs.push(unsubClasses);
+    } catch (e) {
+      logFirestoreIssue('Error attaching classes snapshot listener', e);
+    }
+
+    // 4. Rosters snapshot
+    try {
+      const unsubRosters = onSnapshot(
+        cols.rostersCol,
+        (snap) => {
+          snap.forEach((d) => {
+            const data = d.data();
+            if (data && data.students) sSet('roster:' + d.id, data.students);
+          });
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Rosters sync error', err)
+      );
+      unsubs.push(unsubRosters);
+    } catch (e) {
+      logFirestoreIssue('Error attaching rosters snapshot listener', e);
+    }
+
+    // 5. Configs snapshot
+    try {
+      const unsubConfigs = onSnapshot(
+        cols.configsCol,
+        (snap) => {
+          snap.forEach((d) => {
+            const data = d.data();
+            if (data && data.config) sSet('classConfig:' + d.id, data.config);
+            if (data && data.reportConfirmations) sSet('reportConfirmations:' + d.id, data.reportConfirmations);
+          });
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Configs sync error', err)
+      );
+      unsubs.push(unsubConfigs);
+    } catch (e) {
+      logFirestoreIssue('Error attaching configs snapshot listener', e);
+    }
+
+    // Track base days & today's sharded checkins so Admin/Union stays synced in real time
+    let todayCheckinsMap: Record<string, ShardedCheckinDoc[]> = {};
+
+    // 6. Days snapshot
+    try {
+      const unsubDays = onSnapshot(
+        cols.daysCol,
+        (snap) => {
+          const todayStr = localDateKey();
+          snap.forEach((d) => {
+            const data = d.data();
+            if (data && data.lop && data.date) {
+              const slug = lopSlug(data.lop);
+              let dayData: DayData = {
+                status: data.status || 'open',
+                closedAt: data.closedAt || undefined,
+                records: data.records || {},
+                deletedAt: data.deletedAt || undefined,
+                dailyReportSignoff: data.dailyReportSignoff || undefined,
+              };
+              if (data.date === todayStr && todayCheckinsMap[slug]) {
+                dayData = mergeDayWithCheckins(dayData, todayCheckinsMap[slug]);
+              }
+              sSet(`day:${slug}:${data.date}`, dayData);
+            }
+          });
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Days sync error', err)
+      );
+      unsubs.push(unsubDays);
+    } catch (e) {
+      logFirestoreIssue('Error attaching days snapshot listener', e);
+    }
+
+    // 7. Today's sharded checkins listener for Admin/Union real-time updates
+    try {
+      const todayStr = localDateKey();
+      const unsubTodayCheckins = onSnapshot(
+        rtQuery(cols.checkinsCol, rtWhere('date', '==', todayStr)),
+        (snap) => {
+          const bySlug: Record<string, ShardedCheckinDoc[]> = {};
+          snap.forEach((d) => {
+            const item = d.data() as ShardedCheckinDoc;
+            if (item && item.lop) {
+              const sl = lopSlug(item.lop);
+              if (!bySlug[sl]) bySlug[sl] = [];
+              bySlug[sl].push(item);
+            }
+          });
+          todayCheckinsMap = bySlug;
+
+          Object.entries(bySlug).forEach(([slug, items]) => {
+            const existingLocal = sGet<DayData>(`day:${slug}:${todayStr}`, { status: 'open', records: {} });
+            const merged = mergeDayWithCheckins(existingLocal, items);
+            sSet(`day:${slug}:${todayStr}`, merged);
+          });
+          onUpdate();
+        },
+        (err) => logFirestoreIssue('Today checkins sync error', err)
+      );
+      unsubs.push(unsubTodayCheckins);
+    } catch (e) {
+      logFirestoreIssue('Error attaching today checkins snapshot listener', e);
+    }
+
+    if (disposed) {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore
+        }
+      });
+    }
+  })();
+
+  return () => {
+    disposed = true;
+    if (pollTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(pollTimer);
+    }
     unsubs.forEach((u) => {
       try {
         u();
-      } catch (e) {
+      } catch {
         // ignore
       }
     });

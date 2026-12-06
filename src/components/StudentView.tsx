@@ -603,7 +603,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     
     const slug = lopSlug(selectedLop);
     const prefix = `sc_${getSchoolId()}:day:${slug}:`;
-    const history = [];
+    const history: any[] = [];
     
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);

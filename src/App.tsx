@@ -244,13 +244,18 @@ export default function App() {
         runSyncForCurrentRole();
       }
     };
+    const handleOnlineSync = () => {
+      runSyncForCurrentRole();
+    };
     window.addEventListener('visibilitychange', handleResumeSync);
     window.addEventListener('pageshow', handleResumeSync);
+    window.addEventListener('online', handleOnlineSync);
 
     return () => {
       cancelled = true;
       window.removeEventListener('visibilitychange', handleResumeSync);
       window.removeEventListener('pageshow', handleResumeSync);
+      window.removeEventListener('online', handleOnlineSync);
       if (unsubscribe) unsubscribe();
     };
   }, [

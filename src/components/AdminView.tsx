@@ -740,7 +740,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const sName = rec?.name || roster.find((s) => s.id === studentId)?.name || studentId;
 
     if (rec?.isLockedAbsent) {
-      alert(`⚠️ QUY CHẾ KỶ LUẬT RĂN ĐE:\nHọc sinh "${sName}" (${studentId}) đang bị KHÓA CỨNG VẮNG KHÔNG PHÉP do vi phạm gian lận điểm danh (dùng chung thiết bị điểm danh cho bạn khác).\n\nTheo quy chế của hệ thống, hình phạt này là TUYỆT ĐỐI KHÔNG THỂ THAY ĐỔI, kể cả Ban Giám Hiệu hay GVCN!`);
+      setSchoolBannerFeedback({
+        type: 'error',
+        msg: `QUY CHẾ KỶ LUẬT: Học sinh "${sName}" (${studentId}) đang bị KHÓA CỨNG VẮNG KHÔNG PHÉP do vi phạm gian lận điểm danh (dùng chung thiết bị). Không thể thay đổi trạng thái này.`,
+      });
       return;
     }
 
@@ -1886,7 +1889,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             {c.day.dailyReportSignoff?.isFinalized ? (
                               <span
                                 className="inline-flex items-center gap-0.5 text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-600 text-white"
-                                title={`GVCN đã xác nhận báo cáo lúc ${c.day.dailyReportSignoff.signedAt}`}
+                                title={`GVCN đã xác nhận báo cáo lúc ${format24hDateTime(c.day.dailyReportSignoff.finalizedAt)}`}
                               >
                                 <CheckCircle2 className="w-2.5 h-2.5" /> Đã xác nhận BC
                               </span>
@@ -1961,7 +1964,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     {currentDetailClass.day.dailyReportSignoff?.isFinalized ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-extrabold">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                        GVCN đã xác nhận báo cáo ({currentDetailClass.day.dailyReportSignoff.signedAt})
+                        GVCN đã xác nhận báo cáo ({format24hDateTime(currentDetailClass.day.dailyReportSignoff.finalizedAt)})
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold">
@@ -2047,17 +2050,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </h4>
                   <div className="flex items-center gap-2">
                     {(() => {
-                      const classCfg = getClassConfig(currentDetailClass.className);
+                      const classCfg = currentDetailClass.cfg || getClassConfig(currentDetailClass.lop);
                       const classPhotos = currentDetailClass.roster.flatMap((s) => {
                         const rec = currentDetailClass.records[s.id];
                         if (!rec) return [];
-                        const list = [];
+                        const list: any[] = [];
                         if (rec.proxyPhoto || (rec.checkinSource === 'monitor_proxy' && rec.excusePhoto)) {
                           list.push({
                             src: rec.proxyPhoto || rec.excusePhoto,
                             captureTime: rec.proxyPhotoCaptureTime || rec.excusePhotoCaptureTime || (rec.checkinTime ? format24hDateTime(rec.checkinTime) : '—'),
                             submitTime: rec.checkinTime ? format24hDateTime(rec.checkinTime) : format24hDateTime(Date.now()),
-                            title: `Điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`,
+                            title: `Điểm danh hộ BCS - ${s.name} (${currentDetailClass.lop})`,
                             lat: rec.proxyLat ?? rec.checkinLat ?? null,
                             lng: rec.proxyLng ?? rec.checkinLng ?? null,
                             accuracy: rec.proxyAccuracy ?? rec.checkinAccuracy ?? null,
@@ -2074,7 +2077,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             src: rec.excusePhoto,
                             captureTime: rec.excusePhotoCaptureTime || (rec.excuseSubmittedAt ? format24hDateTime(rec.excuseSubmittedAt) : '—'),
                             submitTime: rec.excuseSubmittedAt ? format24hDateTime(rec.excuseSubmittedAt) : format24hDateTime(Date.now()),
-                            title: `Đơn xin phép - ${s.name} (${currentDetailClass.className})`
+                            title: `Đơn xin phép - ${s.name} (${currentDetailClass.lop})`
                           });
                         }
                         return list;
@@ -2264,12 +2267,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const cfg = getClassConfig(currentDetailClass.className);
+                                          const cfg = currentDetailClass.cfg || getClassConfig(currentDetailClass.lop);
                                           onOpenLightbox({
                                             src: proxyPhoto,
                                             captureTime: proxyCaptureTime,
                                             submitTime: format24hDateTime(rec?.checkinTime || Date.now()),
-                                            title: `Ảnh điểm danh hộ BCS - ${s.name} (${currentDetailClass.className})`,
+                                            title: `Ảnh điểm danh hộ BCS - ${s.name} (${currentDetailClass.lop})`,
                                             lat: rec?.proxyLat ?? rec?.checkinLat ?? null,
                                             lng: rec?.proxyLng ?? rec?.checkinLng ?? null,
                                             accuracy: rec?.proxyAccuracy ?? rec?.checkinAccuracy ?? null,
@@ -2317,7 +2320,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                             src: excusePhoto,
                                             captureTime: excuseCaptureTime,
                                             submitTime: format24hDateTime(rec?.excuseSubmittedAt || Date.now()),
-                                            title: `Đơn xin phép - ${s.name} (${currentDetailClass.className})`
+                                            title: `Đơn xin phép - ${s.name} (${currentDetailClass.lop})`
                                           })
                                         }
                                         className="inline-flex items-center gap-1 text-[#3E7C6B] hover:text-[#1F3B32] font-bold underline cursor-pointer text-left"
@@ -2356,7 +2359,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     <div className="flex items-center justify-end gap-1 flex-wrap">
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'present', 'BGH duyệt điểm danh hộ: Có mặt chính thức')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'present', 'BGH duyệt điểm danh hộ: Có mặt chính thức')}
                                         className="px-2 py-0.5 bg-[#245346] hover:bg-[#1a3d34] text-white rounded text-[10px] font-bold cursor-pointer"
                                         title="BGH duyệt ảnh: Tính là Có mặt chính thức"
                                       >
@@ -2364,7 +2367,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'absent', 'BGH từ chối điểm danh hộ: Ảnh không hợp lệ -> Vắng không phép')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'absent', 'BGH từ chối điểm danh hộ: Ảnh không hợp lệ -> Vắng không phép')}
                                         className="px-2 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-bold cursor-pointer"
                                         title="BGH từ chối: Ảnh không hợp lệ -> Vắng KP"
                                       >
@@ -2375,7 +2378,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     <div className="flex items-center justify-end gap-1 flex-wrap">
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'absent', 'BGH điều chỉnh: Ảnh/GPS không hợp lệ -> Vắng không phép')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'absent', 'BGH điều chỉnh: Ảnh/GPS không hợp lệ -> Vắng không phép')}
                                         className="px-2 py-0.5 bg-[#F5DED5] text-[#7A3115] hover:bg-[#eacbc0] rounded text-[10px] font-bold cursor-pointer border border-[#B3492F]/30"
                                         title="Ảnh hoặc GPS không hợp lệ: Đổi sang Vắng không phép"
                                       >
@@ -2383,7 +2386,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'excused_approved', 'BGH điều chỉnh: Vắng có phép')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'excused_approved', 'BGH điều chỉnh: Vắng có phép')}
                                         className="px-2 py-0.5 bg-[#F5E6D0] text-[#7A521E] hover:bg-[#e8d1af] rounded text-[10px] font-bold cursor-pointer border border-[#D4A96A]/50"
                                         title="Đổi sang Vắng có phép"
                                       >
@@ -2394,7 +2397,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     <div className="flex items-center justify-end gap-1 flex-wrap">
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'absent', 'BGH hủy phép: Chuyển sang Vắng không phép')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'absent', 'BGH hủy phép: Chuyển sang Vắng không phép')}
                                         className="px-2 py-0.5 bg-[#F5DED5] text-[#7A3115] hover:bg-[#eacbc0] rounded text-[10px] font-bold cursor-pointer border border-[#B3492F]/30"
                                         title="Hủy phép: Chuyển sang Vắng không phép"
                                       >
@@ -2405,7 +2408,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     <div className="flex items-center justify-end gap-1 flex-wrap">
                                       <button
                                         type="button"
-                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.className, s.id, 'excused_approved', 'BGH chuyển sang Vắng có phép')}
+                                        onClick={() => handleAdminAdjustStatus(currentDetailClass.lop, s.id, 'excused_approved', 'BGH chuyển sang Vắng có phép')}
                                         className="px-2 py-0.5 bg-[#F5E6D0] text-[#7A521E] hover:bg-[#e8d1af] rounded text-[10px] font-bold cursor-pointer border border-[#D4A96A]/50"
                                         title="Chuyển sang Vắng có phép"
                                       >
@@ -2543,35 +2546,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
         onClose={() => setShowFlaggedModal(false)}
         classList={classList}
       />
-
-      {/* Modal Báo cáo toàn trường (BGH) */}
-      {showReportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#FBFAF5] rounded-3xl p-6 w-full max-w-sm shadow-2xl relative border-2 border-[#1F3B32]/10">
-            <button
-              type="button"
-              onClick={() => setShowReportModal(false)}
-              className="absolute top-4 right-4 p-2 text-[#5B6A61] hover:bg-[#E1EEE8] hover:text-[#1F3B32] rounded-full transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-base font-extrabold text-[#1B241F] mb-4">
-              Báo cáo toàn trường
-            </h3>
-            <p className="text-sm text-[#5B6A61] mb-4">
-              Chức năng xuất báo cáo chuyên cần toàn trường (Excel) sẽ sớm được cập nhật.
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowReportModal(false)}
-              className="w-full py-2.5 bg-[#3E7C6B] text-white rounded-xl text-sm font-bold cursor-pointer"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
-
 
       <AdminExcuseAuditModal
         isOpen={showExcuseAuditModal}
