@@ -60,6 +60,7 @@ import {
   setRoster,
   setClassPin,
   getClassPin,
+  DEFAULT_CLASS_PIN,
   deleteLop,
   format24hDateTime,
   getSchoolId,
@@ -2715,7 +2716,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   ) : (
                     classList.map(lop => {
                       const roster = getRoster(lop);
-                      const pin = getClassPin(lop) || 'Chưa đặt';
+                      const pin = getClassPin(lop) || `${DEFAULT_CLASS_PIN} (mặc định)`;
                       const isEditing = editingClass === lop;
 
                       return (
@@ -2739,7 +2740,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     setEditingClass(null);
                                   } else {
                                     setEditingClass(lop);
-                                    setEditClassPin(getClassPin(lop) || '');
+                                    setEditClassPin(getClassPin(lop) || DEFAULT_CLASS_PIN);
                                     setEditRosterText(roster.map(s => `${s.id}, ${s.name}`).join('\n'));
                                     setEditFileStatus('');
                                   }

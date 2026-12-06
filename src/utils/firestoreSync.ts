@@ -397,29 +397,69 @@ export async function probeSchoolInFirestore(
   return { found: false, resolvedSlug: clean, displayName: '', classCount: 0 };
 }
 
+export type ClassPinSyncResult = 'found' | 'not_found' | 'quota' | 'error';
+
 /**
  * Fetch a single class's PIN (1 read) for TeacherLockScreen
  */
-export async function syncFetchClassPin(lop: string, force = false): Promise<void> {
+export async function syncFetchClassPin(lop: string, force = false): Promise<ClassPinSyncResult> {
   const clean = (lop || '').trim();
-  if (!clean) return;
+  if (!clean) return 'not_found';
   const schoolId = getSchoolId();
   const slug = lopSlug(clean);
 
-  return runDeduplicatedSync<void>(
+  return runDeduplicatedSync<ClassPinSyncResult>(
     `pin:${schoolId}:${slug}`,
     async () => {
       try {
         const cols = getSchoolCollections(schoolId);
-        const pinDoc = await getDoc(doc(cols.pinsCol, slug));
-        if (pinDoc.exists() && pinDoc.data().pin !== undefined) {
-          sSet('classPin:' + slug, pinDoc.data().pin);
+        let pinDoc = await getDoc(doc(cols.pinsCol, slug));
+        let resolvedSlug = slug;
+
+        if (!pinDoc.exists()) {
+          const upperSlug = lopSlug(clean.toUpperCase());
+          if (upperSlug !== slug) {
+            const upperDoc = await getDoc(doc(cols.pinsCol, upperSlug));
+            if (upperDoc.exists()) {
+              pinDoc = upperDoc;
+              resolvedSlug = upperSlug;
+            }
+          }
         }
+
+        if (!pinDoc.exists()) {
+          const knownClasses = sGet<string[]>(ROSTER_LIST_KEY, []);
+          const matchedClass = Array.isArray(knownClasses)
+            ? knownClasses.find((c) => c.trim().toLowerCase() === clean.toLowerCase())
+            : undefined;
+          if (matchedClass) {
+            const matchedSlug = lopSlug(matchedClass);
+            if (matchedSlug && matchedSlug !== slug && matchedSlug !== resolvedSlug) {
+              const matchedDoc = await getDoc(doc(cols.pinsCol, matchedSlug));
+              if (matchedDoc.exists()) {
+                pinDoc = matchedDoc;
+                resolvedSlug = matchedSlug;
+              }
+            }
+          }
+        }
+
+        const rawPin = pinDoc.exists() ? pinDoc.data()?.pin : undefined;
+        if (rawPin !== undefined && rawPin !== null && String(rawPin).trim() !== '') {
+          const normalizedPin = String(rawPin).trim();
+          sSet('classPin:' + resolvedSlug, normalizedPin);
+          if (resolvedSlug !== slug) {
+            sSet('classPin:' + slug, normalizedPin);
+          }
+          return 'found';
+        }
+        return 'not_found';
       } catch (e) {
         logFirestoreIssue('Error fetching class pin', e);
+        return isQuotaExceededError(e) ? 'quota' : 'error';
       }
     },
-    () => undefined,
+    () => (sGet<string | number | null>('classPin:' + slug, null) ? 'found' : 'not_found'),
     { force }
   );
 }
@@ -566,8 +606,9 @@ export async function syncTeacherClassContext(lop: string, force = false): Promi
         if (configDoc.exists() && configDoc.data().reportConfirmations) {
           sSet('reportConfirmations:' + slug, configDoc.data().reportConfirmations);
         }
-        if (pinDoc.exists() && pinDoc.data().pin !== undefined) {
-          sSet('classPin:' + slug, pinDoc.data().pin);
+        if (pinDoc.exists() && pinDoc.data().pin !== undefined && pinDoc.data().pin !== null) {
+          const normPin = String(pinDoc.data().pin).trim();
+          if (normPin) sSet('classPin:' + slug, normPin);
         }
 
         const checkinsByDate: Record<string, ShardedCheckinDoc[]> = {};
@@ -781,7 +822,10 @@ export async function syncFromFirestore(force = false): Promise<void> {
           if (d.data()?.reportConfirmations) sSet('reportConfirmations:' + d.id, d.data().reportConfirmations);
         });
         pinsSnap.forEach((d) => {
-          if (d.data()?.pin !== undefined) sSet('classPin:' + d.id, d.data().pin);
+          const rawPin = d.data()?.pin;
+          if (rawPin !== undefined && rawPin !== null && String(rawPin).trim()) {
+            sSet('classPin:' + d.id, String(rawPin).trim());
+          }
         });
 
         const todayStr = localDateKey();
@@ -2078,8 +2122,8 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
       (snap) => {
         snap.forEach((d) => {
           const data = d.data();
-          if (data && data.pin !== undefined) {
-            sSet('classPin:' + d.id, data.pin);
+          if (data && data.pin !== undefined && data.pin !== null && String(data.pin).trim()) {
+            sSet('classPin:' + d.id, String(data.pin).trim());
           }
         });
         onUpdate();

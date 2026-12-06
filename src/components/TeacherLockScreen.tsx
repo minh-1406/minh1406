@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import {
   getLopList,
+  getClassPin,
+  getMasterPin,
   checkClassPin,
   setClassPin,
   setRoster,
@@ -126,32 +128,86 @@ export const TeacherLockScreen: React.FC<TeacherLockScreenProps> = ({
     e.preventDefault();
     setErrorMsg('');
 
-    if (!selectedLop && lopList.length > 0) {
-      setErrorMsg('Vui lòng chọn lớp học cần quản lý.');
-      return;
-    }
-
-    if (!pin.trim()) {
+    const cleanPin = pin.trim();
+    if (!cleanPin) {
       setErrorMsg('Vui lòng nhập mã PIN hoặc Mật khẩu Giáo viên.');
       return;
     }
 
     setIsVerifying(true);
     try {
+      // Ensure class list & canonical class name are resolved (handles slow load on QR scan)
+      let effectiveLop = (lockedLop || selectedLop || '').trim();
+      let currentClasses = lopList;
+
+      if (!effectiveLop || currentClasses.length === 0) {
+        const fetchedClasses = await syncClassIndexList(true);
+        currentClasses = fetchedClasses.length > 0 ? fetchedClasses : getLopList();
+        if (currentClasses.length > 0) {
+          setLopList(currentClasses);
+          if (!effectiveLop) {
+            const targetHint = (lockedLop || targetLop || '').trim();
+            const matched = targetHint
+              ? currentClasses.find((l) => l.toLowerCase() === targetHint.toLowerCase()) || ''
+              : '';
+            effectiveLop = matched || targetHint || currentClasses[0] || '';
+            if (effectiveLop) {
+              setSelectedLop(effectiveLop);
+            }
+          }
+        }
+      }
+
+      if (!effectiveLop && currentClasses.length > 0) {
+        setErrorMsg('Vui lòng chọn lớp học cần quản lý.');
+        return;
+      }
+
+      const canonicalLop = effectiveLop
+        ? currentClasses.find((l) => l.toLowerCase() === effectiveLop.toLowerCase()) || effectiveLop
+        : '';
+
+      if (!canonicalLop) {
+        await syncSchoolSecuritySettings(true);
+        const masterPin = String(getMasterPin() || '').trim();
+        if (masterPin && cleanPin === masterPin) {
+          onSuccess('', true);
+          return;
+        }
+        setErrorMsg(
+          schoolId === 'default'
+            ? 'Không tìm thấy lớp học vì ứng dụng chưa gắn mã trường. Hãy quét lại mã QR riêng của lớp hoặc chọn "Tạo lớp mới & Đặt PIN".'
+            : 'Chưa tải được danh sách lớp của trường này. Vui lòng thử lại hoặc chuyển sang tab "Tạo lớp mới & Đặt PIN".'
+        );
+        return;
+      }
+
       // Always refresh BOTH school security (Master PIN) and class PIN from Firestore
-      // so fresh PWA launches with empty localStorage verify against authoritative server PINs
-      await Promise.all([
+      // so fresh launches / QR scans verify against authoritative server PINs
+      const [, pinSyncResult] = await Promise.all([
         syncSchoolSecuritySettings(true),
-        selectedLop ? syncFetchClassPin(selectedLop, true) : Promise.resolve(),
+        syncFetchClassPin(canonicalLop, true),
       ]);
 
-      const res = checkClassPin(selectedLop, pin);
+      const masterPin = String(getMasterPin() || '').trim();
+      if (
+        pinSyncResult === 'error' &&
+        getClassPin(canonicalLop) === null &&
+        (!masterPin || cleanPin !== masterPin)
+      ) {
+        setErrorMsg(
+          'Không thể kết nối máy chủ để xác thực mã PIN của lớp. Vui lòng kiểm tra kết nối mạng và thử lại.'
+        );
+        return;
+      }
+
+      const res = checkClassPin(canonicalLop, cleanPin);
       if (res.valid) {
-        onSuccess(selectedLop, res.isMaster);
+        onSuccess(canonicalLop, res.isMaster);
       } else {
         setErrorMsg(
-          schoolId === 'default' && lopList.length === 0
-            ? 'Mã PIN không chính xác vì ứng dụng đang ở không gian Mặc định (chưa gắn mã trường). Hãy dán Link trường ở khung phía trên trước khi đăng nhập!'
+          schoolId === 'default' && currentClasses.length === 0
+            ? 'Mã PIN không chính xác vì ứng dụng đang ở không gian Mặc định (chưa gắn mã trường). Hãy quét đúng mã QR của trường trước khi đăng nhập!'
             : 'Mã PIN không chính xác! Vui lòng nhập đúng mã PIN của giáo viên lớp này hoặc mã PIN quản trị.'
         );
       }

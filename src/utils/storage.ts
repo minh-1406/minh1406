@@ -839,6 +839,7 @@ export async function parseSchoolMasterFile(file: File): Promise<Map<string, Stu
 // PIN & Security Management & System Settings
 export const MASTER_PIN_KEY = 'security:masterPin';
 export const DEFAULT_MASTER_PIN = 'Admin@2026!';
+export const DEFAULT_CLASS_PIN = '1234';
 
 export const UNION_PIN_KEY = 'security:unionPin';
 export const DEFAULT_UNION_PIN = 'DoanTruong@2026!';
@@ -987,13 +988,54 @@ export function calculateSupplementDeadline(dateStr: string, maxDays: number = g
 }
 
 export function getClassPin(lop: string): string | null {
-  if (!lop) return null;
-  return sGet<string | null>('classPin:' + lopSlug(lop), null);
+  const clean = (lop || '').trim();
+  if (!clean) return null;
+
+  const exactSlug = lopSlug(clean);
+  const direct = sGet<string | number | null>('classPin:' + exactSlug, null);
+  if (direct !== null && direct !== undefined && String(direct).trim()) {
+    return String(direct).trim();
+  }
+
+  const upperSlug = lopSlug(clean.toUpperCase());
+  if (upperSlug !== exactSlug) {
+    const upperVal = sGet<string | number | null>('classPin:' + upperSlug, null);
+    if (upperVal !== null && upperVal !== undefined && String(upperVal).trim()) {
+      return String(upperVal).trim();
+    }
+  }
+
+  // Case-insensitive localStorage scan across current school's classPin keys
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = `sc_${getSchoolId()}:classPin:`;
+      const targetLower = exactSlug.toLowerCase();
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) {
+          const slugPart = k.slice(prefix.length).toLowerCase();
+          if (slugPart === targetLower) {
+            const raw = localStorage.getItem(k);
+            if (raw !== null) {
+              const parsed = JSON.parse(raw);
+              if (parsed !== null && parsed !== undefined && String(parsed).trim()) {
+                return String(parsed).trim();
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage scan errors
+  }
+
+  return null;
 }
 
 export function setClassPin(lop: string, pin: string): boolean {
   if (!lop || !pin) return false;
-  return sSet('classPin:' + lopSlug(lop), pin.trim());
+  return sSet('classPin:' + lopSlug(lop), String(pin).trim());
 }
 
 export function hasClassPin(lop: string): boolean {
@@ -1005,13 +1047,19 @@ export function checkClassPin(lop: string, inputPin: string): { valid: boolean; 
   if (!cleanPin) return { valid: false, isMaster: false };
 
   // Check Master PIN
-  if (cleanPin === getMasterPin()) {
+  const masterPin = String(getMasterPin() || '').trim();
+  if (masterPin && cleanPin === masterPin) {
     return { valid: true, isMaster: true };
   }
 
-  // Check Class-specific PIN
-  const classPin = getClassPin(lop);
-  if (classPin && classPin === cleanPin) {
+  // Require a class context for class-level PIN check
+  const cleanLop = (lop || '').trim();
+  if (!cleanLop) return { valid: false, isMaster: false };
+
+  // Check Class-specific PIN; fall back to DEFAULT_CLASS_PIN ('1234') if no custom PIN has been set yet
+  const classPin = getClassPin(cleanLop);
+  const effectiveClassPin = classPin || DEFAULT_CLASS_PIN;
+  if (effectiveClassPin === cleanPin) {
     return { valid: true, isMaster: false };
   }
 
