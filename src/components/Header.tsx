@@ -209,8 +209,8 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {/* Button to generate Link & QR for roles (Shown for Teacher, Admin, Union or unlocked views) */}
-        {onOpenRoleLinks && lockedRole !== 'student' && (
+        {/* Button to generate Link & QR for roles (Hidden on locked Student & Teacher portals) */}
+        {onOpenRoleLinks && lockedRole !== 'student' && lockedRole !== 'teacher' && (
           <button
             id="btnOpenRoleLinks"
             type="button"
