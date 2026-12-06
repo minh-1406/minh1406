@@ -18,6 +18,13 @@ export interface SchoolShiftSchedules {
   updatedAt?: number;
 }
 
+export interface SchoolAttendanceStart {
+  enabled: boolean;
+  startDate: string; // "YYYY-MM-DD"
+  startTime: string; // "HH:MM" (24h format)
+  updatedAt?: number;
+}
+
 export interface ClassConfig {
   lat: number;
   lng: number;

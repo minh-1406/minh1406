@@ -28,6 +28,7 @@ import {
   getDayData,
   setDayData,
   getRoster,
+  getSchoolAttendanceStart,
 } from '../utils/storage';
 import {
   syncSavePeriodReportConfirmation,
@@ -118,11 +119,19 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
-  // Re-generate report on dependencies change
+  // Re-generate report on dependencies change and live storage updates
   useEffect(() => {
     if (!isOpen) return;
     setConfirmFeedback('');
     refreshReportData();
+
+    const handleStorageUpdate = () => {
+      refreshReportData();
+    };
+    window.addEventListener('app_storage_updated', handleStorageUpdate);
+    return () => {
+      window.removeEventListener('app_storage_updated', handleStorageUpdate);
+    };
   }, [isOpen, currentLop, reportMode, targetValue]);
 
   const handleConfirmCurrentReport = () => {
@@ -895,6 +904,21 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {(() => {
+            const startCfg = getSchoolAttendanceStart();
+            if (!startCfg.enabled || !startCfg.startDate) return null;
+            return (
+              <div className="bg-[#FEF7EC] border border-[#C98A3B]/40 text-[#7A521E] rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 font-medium">
+                <Calendar className="w-4 h-4 text-[#C98A3B] shrink-0" />
+                <span>
+                  Thống kê chuyên cần &amp; vắng mặt toàn trường chỉ tính từ{' '}
+                  <b className="font-mono">{startCfg.startTime}</b> ngày{' '}
+                  <b>{fmtDateVN(startCfg.startDate)}</b> trở đi (các ngày trước mốc BGH cài đặt đã được loại trừ).
+                </span>
+              </div>
+            );
+          })()}
+
           {/* ================= CASE 1: TOÀN TRƯỜNG ================= */}
           {currentLop === 'ALL' && schoolReport && (
             <div className="space-y-4">

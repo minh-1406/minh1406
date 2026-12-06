@@ -37,6 +37,8 @@ import {
   format24hDateTime,
   detectMockLocation,
   stampGpsWatermarkOnPhoto,
+  getSchoolAttendanceStart,
+  isBeforeSchoolAttendanceStart,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
@@ -175,6 +177,19 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
     const nowTime = overrideNowTime || localTimeKey();
     const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+    const startCfg = getSchoolAttendanceStart();
+
+    if (isBeforeSchoolAttendanceStart(today, nowTime, startCfg)) {
+      return {
+        allowed: false,
+        isLateWindow: false,
+        reason: `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Ban Cán Sự chưa thể điểm danh hộ!`,
+        shortReason: `Bắt đầu từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}`,
+        startTime: cfg.startTime,
+        endTime: cfg.endTime,
+        lateEndTime,
+      };
+    }
 
     if (nowTime < cfg.startTime) {
       return {
@@ -542,20 +557,26 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     const cfg = getClassConfig(selectedLop);
+    const startCfg = getSchoolAttendanceStart();
+    const startNotice =
+      startCfg.enabled && startCfg.startDate
+        ? ` Toàn trường bắt đầu tính điểm danh từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}.`
+        : '';
+
     if (!cfg) {
       setWindowInfo(
-        'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.'
+        'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.' + startNotice
       );
     } else if (cfg.lat === 0) {
       const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
       setWindowInfo(
-        `Khung giờ điểm danh${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.`
+        `Khung giờ điểm danh${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
       );
     } else {
       const lateEndTime = addMinutesToTime(cfg.endTime, 10);
       const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
       setWindowInfo(
-        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+10 phút). Quá ${lateEndTime} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.`
+        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+10 phút). Quá ${lateEndTime} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
       );
     }
 
@@ -661,6 +682,15 @@ export const StudentView: React.FC<StudentViewProps> = ({
     const today = localDateKey();
     const nowTime = localTimeKey();
     const lateEndTime = addMinutesToTime(cfg.endTime, 10);
+    const startCfg = getSchoolAttendanceStart();
+
+    if (isBeforeSchoolAttendanceStart(today, nowTime, startCfg)) {
+      setCheckinStatus({
+        type: 'err',
+        msg: `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (bắt đầu từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}).`,
+      });
+      return;
+    }
 
     if (nowTime < cfg.startTime) {
       setCheckinStatus({
@@ -933,10 +963,19 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    // Check if excuse date is in the past or if today's attendance window has passed
+    // Check if excuse date is before school start, in the past, or if today's attendance window has passed
     const today = localDateKey();
     const nowTime = localTimeKey();
     const cfg = getClassConfig(selectedLop);
+    const startCfg = getSchoolAttendanceStart();
+
+    if (startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate) {
+      setExcuseStatus({
+        type: 'err',
+        msg: `Ngày ${fmtDateVN(excuseDate)} nằm trước ngày BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Học sinh không cần gửi đơn cho ngày này.`,
+      });
+      return;
+    }
 
     if (excuseDate < today) {
       setExcuseStatus({
@@ -946,7 +985,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    if (excuseDate === today && cfg?.endTime && nowTime > cfg.endTime) {
+    if (excuseDate === today && !isBeforeSchoolAttendanceStart(today, nowTime, startCfg) && cfg?.endTime && nowTime > cfg.endTime) {
       setExcuseStatus({
         type: 'err',
         msg: `Đã hết khung giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}). Hệ thống đã tự động chuyển trạng thái sang Vắng không phép. Học sinh không thể tự gửi đơn hoặc nợ đơn sau giờ điểm danh để tránh ngụy tạo chuyển từ Vắng không phép sang Có phép.`,
@@ -1393,9 +1432,25 @@ export const StudentView: React.FC<StudentViewProps> = ({
             );
           }
 
+          // TH3.5: Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường
+          const startCfg = getSchoolAttendanceStart();
+          const nowK = localTimeKey();
+          if (isBeforeSchoolAttendanceStart(todayK, nowK, startCfg)) {
+            return (
+              <div className="p-4 bg-[#FEF7EC] border-2 border-[#C98A3B]/50 rounded-xl space-y-1.5 text-center">
+                <div className="flex items-center justify-center gap-2 text-[#8C5E14] font-extrabold text-sm">
+                  <Clock className="w-4 h-4 text-[#C98A3B]" />
+                  <span>Chưa đến ngày giờ bắt đầu tính điểm danh toàn trường</span>
+                </div>
+                <p className="text-xs text-[#7A521E] leading-relaxed font-medium">
+                  Ban Giám Hiệu quy định hệ thống bắt đầu tính điểm danh từ <b className="font-mono">{startCfg.startTime}</b> ngày <b>{fmtDateVN(startCfg.startDate)}</b>. Hiện chưa mở điểm danh và không ghi nhận vắng mặt trước mốc này.
+                </p>
+              </div>
+            );
+          }
+
           // TH4: Đã qua giờ điểm danh hôm nay mà chưa điểm danh và chưa có đơn xin phép
           const cfg = selectedLop ? getClassConfig(selectedLop) : null;
-          const nowK = localTimeKey();
           if (cfg?.endTime) {
             const lateEndTime = addMinutesToTime(cfg.endTime, 10);
             if (nowK > lateEndTime && (!todayR || todayR.status === 'none' || todayR.status === 'absent')) {
@@ -1603,12 +1658,36 @@ export const StudentView: React.FC<StudentViewProps> = ({
             />
           </div>
 
-          {/* Cảnh báo hết giờ điểm danh/khóa gửi đơn sau giờ */}
+          {/* Cảnh báo hết giờ điểm danh/khóa gửi đơn sau giờ hoặc trước mốc bắt đầu BGH */}
           {(() => {
             const todayK = localDateKey();
             const nowK = localTimeKey();
             const cfg = selectedLop ? getClassConfig(selectedLop) : null;
-            const isExpiredExcuseDate = excuseDate < todayK || (excuseDate === todayK && cfg?.endTime && nowK > cfg.endTime);
+            const startCfg = getSchoolAttendanceStart();
+            const isBeforeSchoolStartDate = Boolean(
+              startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate
+            );
+            const isExpiredExcuseDate =
+              !isBeforeSchoolStartDate &&
+              (excuseDate < todayK ||
+                (excuseDate === todayK &&
+                  !isBeforeSchoolAttendanceStart(todayK, nowK, startCfg) &&
+                  cfg?.endTime &&
+                  nowK > cfg.endTime));
+
+            if (isBeforeSchoolStartDate) {
+              return (
+                <div className="p-3.5 bg-[#FEF7EC] border-2 border-[#C98A3B]/50 rounded-xl space-y-1 text-xs text-[#7A521E]">
+                  <div className="font-extrabold flex items-center gap-1.5 text-[#8C5E14]">
+                    <Clock className="w-4 h-4 shrink-0 text-[#C98A3B]" />
+                    <span>Ngày {fmtDateVN(excuseDate)} nằm trước mốc BGH bắt đầu tính điểm danh toàn trường.</span>
+                  </div>
+                  <p className="text-[11px] text-[#7A521E] leading-relaxed">
+                    Hệ thống toàn trường bắt đầu tính điểm danh từ <b className="font-mono">{startCfg.startTime}</b> ngày <b>{fmtDateVN(startCfg.startDate)}</b>. Học sinh không cần gửi đơn xin nghỉ cho những ngày trước mốc này.
+                  </p>
+                </div>
+              );
+            }
 
             if (isExpiredExcuseDate) {
               return (
@@ -1708,16 +1787,26 @@ export const StudentView: React.FC<StudentViewProps> = ({
             const todayK = localDateKey();
             const nowK = localTimeKey();
             const cfg = selectedLop ? getClassConfig(selectedLop) : null;
-            const isExpiredExcuseDate = excuseDate < todayK || (excuseDate === todayK && cfg?.endTime && nowK > cfg.endTime);
+            const startCfg = getSchoolAttendanceStart();
+            const isBeforeSchoolStartDate = Boolean(
+              startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate
+            );
+            const isExpiredExcuseDate =
+              !isBeforeSchoolStartDate &&
+              (excuseDate < todayK ||
+                (excuseDate === todayK &&
+                  !isBeforeSchoolAttendanceStart(todayK, nowK, startCfg) &&
+                  cfg?.endTime &&
+                  nowK > cfg.endTime));
 
             return (
               <button
                 id="btnSendExcuseBtn"
                 type="button"
-                disabled={isSendingExcuse || isExpiredExcuseDate}
+                disabled={isSendingExcuse || isExpiredExcuseDate || isBeforeSchoolStartDate}
                 onClick={handleSendExcuse}
                 className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer disabled:opacity-50 ${
-                  isExpiredExcuseDate
+                  isExpiredExcuseDate || isBeforeSchoolStartDate
                     ? 'bg-gray-400 text-gray-200 cursor-not-allowed'
                     : excuseDebtType === 'owing_paper'
                     ? 'bg-amber-700 hover:bg-amber-800 text-white'
@@ -1727,6 +1816,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
                 <Upload className="w-4 h-4" />
                 {isSendingExcuse
                   ? 'Đang gửi...'
+                  : isBeforeSchoolStartDate
+                  ? `Chưa đến ngày bắt đầu tính điểm danh (${fmtDateVN(startCfg.startDate)})`
                   : isExpiredExcuseDate
                   ? 'Đã hết giờ điểm danh (Không thể gửi đơn/nợ đơn)'
                   : excuseDebtType === 'owing_paper'

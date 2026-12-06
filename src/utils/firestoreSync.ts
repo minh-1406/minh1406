@@ -24,6 +24,7 @@ import {
   MonthlyReportSignoff,
   AttendanceShift,
   SchoolShiftSchedules,
+  SchoolAttendanceStart,
 } from '../types';
 import {
   ROSTER_LIST_KEY,
@@ -42,7 +43,12 @@ import {
   getClassConfig,
   setClassConfig,
   setSchoolShiftSchedules,
+  getSchoolAttendanceStart,
+  setSchoolAttendanceStart,
+  normalizeSchoolAttendanceStart,
+  isBeforeSchoolAttendanceStart,
   buildClassConfigForShift,
+  fmtDateVN,
   localDateKey,
   localTimeKey,
   addMinutesToTime,
@@ -267,6 +273,9 @@ export async function syncSchoolSecuritySettings(force = false): Promise<void> {
           }
           if (secData?.shiftSchedules) {
             setSchoolShiftSchedules(secData.shiftSchedules as SchoolShiftSchedules);
+          }
+          if (secData?.attendanceStart) {
+            setSchoolAttendanceStart(secData.attendanceStart as SchoolAttendanceStart);
           }
         } else {
           await setDoc(
@@ -1183,14 +1192,34 @@ export async function syncAtomicAttendanceUpdate(params: {
     const checkinDocRef = doc(cols.checkinsCol, checkinId);
     const configDocRef = doc(cols.configsCol, slug);
 
-    // 1. Fetch latest day summary & class config in parallel to enforce closed status & time window strictly
-    const [daySnap, configSnap] = await Promise.all([getDoc(dayDocRef), getDoc(configDocRef)]);
+    // 1. Fetch latest day summary, class config & school security settings in parallel
+    const [daySnap, configSnap, secSnap] = await Promise.all([
+      getDoc(dayDocRef),
+      getDoc(configDocRef),
+      getDoc(cols.securityRef),
+    ]);
+    const remoteSecData = secSnap.exists() ? secSnap.data() : null;
+    if (remoteSecData?.attendanceStart) {
+      setSchoolAttendanceStart(remoteSecData.attendanceStart as SchoolAttendanceStart);
+    }
+    const effectiveAttendanceStart = remoteSecData?.attendanceStart
+      ? normalizeSchoolAttendanceStart(remoteSecData.attendanceStart as SchoolAttendanceStart)
+      : getSchoolAttendanceStart();
+
+    const nowTime = localTimeKey();
+    if (isBeforeSchoolAttendanceStart(params.date, nowTime, effectiveAttendanceStart)) {
+      return {
+        ok: false,
+        reasonCode: 'not_started',
+        message: `Chưa đến ngày giờ bắt đầu tính điểm danh toàn trường (từ ${effectiveAttendanceStart.startTime} ngày ${fmtDateVN(effectiveAttendanceStart.startDate)} theo quy định BGH).`,
+      };
+    }
+
     const remoteCfgData = configSnap.exists() ? configSnap.data() : null;
     const remoteCfg = remoteCfgData?.config ? (remoteCfgData.config as ClassConfig) : null;
     const effectiveCfg = remoteCfg || getClassConfig(cleanLop);
 
     if (effectiveCfg && effectiveCfg.startTime && effectiveCfg.endTime) {
-      const nowTime = localTimeKey();
       const lateEndTime = addMinutesToTime(effectiveCfg.endTime, 10);
       if (nowTime < effectiveCfg.startTime) {
         return {
@@ -1292,6 +1321,14 @@ export async function syncAtomicAttendanceUpdate(params: {
     return txResult;
   } catch (e) {
     logFirestoreIssue('Error in syncAtomicAttendanceUpdate, falling back to local', e);
+    const localStart = getSchoolAttendanceStart();
+    if (isBeforeSchoolAttendanceStart(params.date, localTimeKey(), localStart)) {
+      return {
+        ok: false,
+        reasonCode: 'not_started',
+        message: `Chưa đến ngày giờ bắt đầu tính điểm danh toàn trường (từ ${localStart.startTime} ngày ${fmtDateVN(localStart.startDate)} theo quy định BGH).`,
+      };
+    }
     const localCfg = getClassConfig(cleanLop);
     if (localCfg && localCfg.startTime && localCfg.endTime) {
       const nowTime = localTimeKey();
@@ -1455,6 +1492,29 @@ export async function syncSaveSchoolShiftSchedules(schedules: SchoolShiftSchedul
     return true;
   } catch (e) {
     logFirestoreIssue('Error saving shiftSchedules to Firestore', e);
+    return false;
+  }
+}
+
+/**
+ * Save school-wide attendance tracking start date & time (BGH setting)
+ */
+export async function syncSaveSchoolAttendanceStart(cfg: SchoolAttendanceStart): Promise<boolean> {
+  const payload = normalizeSchoolAttendanceStart({
+    ...cfg,
+    updatedAt: Date.now(),
+  });
+  setSchoolAttendanceStart(payload);
+
+  try {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
+    await setDoc(cols.securityRef, { attendanceStart: payload }, { merge: true });
+    invalidateSyncCache(`security:${schoolId}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error saving attendanceStart to Firestore', e);
     return false;
   }
 }
@@ -2105,6 +2165,7 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
           if (d?.schoolLogo !== undefined) sSet(SCHOOL_LOGO_KEY, d.schoolLogo || '');
           if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
           if (d?.shiftSchedules) setSchoolShiftSchedules(d.shiftSchedules as SchoolShiftSchedules);
+          if (d?.attendanceStart) setSchoolAttendanceStart(d.attendanceStart as SchoolAttendanceStart);
           onUpdate();
         }
       },

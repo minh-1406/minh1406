@@ -16,6 +16,7 @@ import {
   AttendanceShift,
   ShiftSchedulePreset,
   SchoolShiftSchedules,
+  SchoolAttendanceStart,
 } from '../types';
 
 export function pad(n: number): string {
@@ -934,6 +935,96 @@ export function buildClassConfigForShift(
   };
 }
 
+export const ATTENDANCE_START_KEY = 'security:attendanceStart';
+export const DEFAULT_ATTENDANCE_START: SchoolAttendanceStart = {
+  enabled: false,
+  startDate: '',
+  startTime: '06:30',
+};
+
+export function normalizeSchoolAttendanceStart(
+  raw?: Partial<SchoolAttendanceStart> | null
+): SchoolAttendanceStart {
+  const startDate =
+    typeof raw?.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.startDate.trim())
+      ? raw.startDate.trim()
+      : '';
+  const startTime =
+    typeof raw?.startTime === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.startTime.trim())
+      ? raw.startTime.trim()
+      : DEFAULT_ATTENDANCE_START.startTime;
+  const enabled = Boolean(raw?.enabled && startDate);
+  return {
+    enabled,
+    startDate,
+    startTime,
+    ...(typeof raw?.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+export function getSchoolAttendanceStart(): SchoolAttendanceStart {
+  const stored = sGet<Partial<SchoolAttendanceStart> | null>(ATTENDANCE_START_KEY, null);
+  return normalizeSchoolAttendanceStart(stored);
+}
+
+export function setSchoolAttendanceStart(cfg: SchoolAttendanceStart): boolean {
+  const normalized = normalizeSchoolAttendanceStart({
+    ...cfg,
+    updatedAt: cfg?.updatedAt || Date.now(),
+  });
+  return sSet(ATTENDANCE_START_KEY, normalized);
+}
+
+/**
+ * Check if a given date & time (defaults to now) is strictly before BGH's configured school-wide attendance start.
+ */
+export function isBeforeSchoolAttendanceStart(
+  dateStr?: string,
+  timeStr?: string,
+  overrideRule?: SchoolAttendanceStart | null
+): boolean {
+  const rule = overrideRule ? normalizeSchoolAttendanceStart(overrideRule) : getSchoolAttendanceStart();
+  if (!rule.enabled || !rule.startDate) return false;
+  const d = (dateStr || localDateKey()).trim();
+  if (!d) return false;
+  if (d < rule.startDate) return true;
+  if (d > rule.startDate) return false;
+  const t = (timeStr || localTimeKey()).trim();
+  if (!t) return false;
+  return t < (rule.startTime || '00:00');
+}
+
+/**
+ * Check whether a class's session on `dateStr` occurs before the school-wide attendance start rule.
+ * - Any date strictly before `startDate` is excluded.
+ * - On `startDate`, if today hasn't reached `startTime` OR the class's full check-in+late window
+ *   already ended before `startTime` (e.g., morning class when school starts counting in the afternoon),
+ *   the session is considered before the start threshold.
+ */
+export function isClassSessionBeforeAttendanceStart(
+  dateStr: string,
+  classCfg?: ClassConfig | null,
+  currentNowTime?: string
+): boolean {
+  const rule = getSchoolAttendanceStart();
+  if (!rule.enabled || !rule.startDate || !dateStr) return false;
+  if (dateStr < rule.startDate) return true;
+  if (dateStr > rule.startDate) return false;
+
+  const today = localDateKey();
+  const nowTime = (currentNowTime || localTimeKey()).trim();
+  if (dateStr === today && nowTime < rule.startTime) {
+    return true;
+  }
+  if (classCfg?.endTime) {
+    const classLateEnd = addMinutesToTime(classCfg.endTime, 10);
+    if (classLateEnd < rule.startTime) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Tính số ngày cách hôm nay (dương: quá khứ, 0: hôm nay, âm: tương lai)
  */
@@ -1282,12 +1373,17 @@ export function getAttendanceReport(
     isFinalized: boolean;
   }[] = [];
 
+  const classCfg = getClassConfig(lop);
+
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.startsWith(prefix)) {
         const dateStr = k.replace(prefix, '');
-        if (isDateInReportRange(dateStr, mode, targetValue)) {
+        if (
+          isDateInReportRange(dateStr, mode, targetValue) &&
+          !isClassSessionBeforeAttendanceStart(dateStr, classCfg)
+        ) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
             dayRecordsList.push({
@@ -1363,12 +1459,17 @@ export function getDetailedAbsenceRecords(
     studentNameMap[s.id] = s.name;
   });
 
+  const classCfg = getClassConfig(lop);
+
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.startsWith(prefix)) {
         const dateStr = k.replace(prefix, '');
-        if (isDateInReportRange(dateStr, mode, targetValue)) {
+        if (
+          isDateInReportRange(dateStr, mode, targetValue) &&
+          !isClassSessionBeforeAttendanceStart(dateStr, classCfg)
+        ) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
             Object.entries(dayData.records).forEach(([studentId, record]) => {

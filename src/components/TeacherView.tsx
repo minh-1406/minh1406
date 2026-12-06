@@ -68,6 +68,9 @@ import {
   calculateSupplementDeadline,
   clearClassAttendanceData,
   getSchoolShiftSchedules,
+  getSchoolAttendanceStart,
+  isClassSessionBeforeAttendanceStart,
+  isBeforeSchoolAttendanceStart,
 } from '../utils/storage';
 import {
   syncSaveDayData,
@@ -483,6 +486,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   // Close attendance for today
   const handleCloseDay = () => {
     if (!selectedLop || !selectedDate) return;
+    const startCfg = getSchoolAttendanceStart();
+    if (isClassSessionBeforeAttendanceStart(selectedDate, getClassConfig(selectedLop), localTimeKey())) {
+      showFeedback(
+        `Chưa đến mốc BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Không thể đóng sổ chốt vắng mặt cho ngày này.`,
+        'error'
+      );
+      return;
+    }
     const freshDay = getDayData(selectedLop, selectedDate);
     roster.forEach((s) => {
       if (!freshDay.records[s.id]) {
@@ -521,6 +532,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   // Confirm daily report by GVCN (one-click, no signature needed)
   const handleConfirmDailyReport = () => {
     if (!selectedLop || !selectedDate) return;
+    const startCfg = getSchoolAttendanceStart();
+    if (isClassSessionBeforeAttendanceStart(selectedDate, getClassConfig(selectedLop), localTimeKey())) {
+      showFeedback(
+        `Ngày ${fmtDateVN(selectedDate)} nằm trước mốc BGH bắt đầu tính điểm danh (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Không cần xác nhận báo cáo ngày này.`,
+        'error'
+      );
+      return;
+    }
     const freshDay = getDayData(selectedLop, selectedDate);
     const totalStudents = roster.length;
     const pCount = roster.filter((s) => {
@@ -830,6 +849,15 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       return;
     }
 
+    const startCfg = getSchoolAttendanceStart();
+    if (isClassSessionBeforeAttendanceStart(selectedDate, currentCfg, nowKey)) {
+      showFeedback(
+        `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}).`,
+        'error'
+      );
+      return;
+    }
+
     // Cho phép đánh dấu "Vắng không phép" (absent) trong suốt thời hạn duyệt phép (trong ngày trước hạn chót hoặc trong số ngày cho phép của BGH)
     if (status === 'absent') {
       const isTodayAllowed = selectedDate === todayKey && nowKey <= excuseDeadline;
@@ -948,6 +976,15 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     }
     const currentCfg = getClassConfig(selectedLop);
     const nowKey = localTimeKey();
+    const startCfg = getSchoolAttendanceStart();
+    if (isClassSessionBeforeAttendanceStart(selectedDate, currentCfg, nowKey)) {
+      showFeedback(
+        `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}).`,
+        'error'
+      );
+      setManualProxyModal(null);
+      return;
+    }
     const isLate = Boolean(currentCfg?.endTime && nowKey > currentCfg.endTime);
     const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
     
@@ -1053,7 +1090,16 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       return;
     }
 
-    // Check BGH late window
+    // Check BGH attendance start date & late window
+    const startCfg = getSchoolAttendanceStart();
+    if (startCfg.enabled && startCfg.startDate && selectedDate < startCfg.startDate) {
+      showFeedback(
+        `Ngày ${fmtDateVN(selectedDate)} nằm trước ngày BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}).`,
+        'error'
+      );
+      return;
+    }
+
     const todayKey = localDateKey();
     const maxDays = getMaxLateDays();
     const windowCheck = isDateWithinLateWindow(selectedDate, maxDays);
@@ -1761,10 +1807,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   const maxLateDays = getMaxLateDays();
   const windowCheck = isDateWithinLateWindow(selectedDate, maxLateDays);
 
+  const schoolStartRule = getSchoolAttendanceStart();
+  const isBeforeSchoolStart = isClassSessionBeforeAttendanceStart(selectedDate, currentCfg, nowKey);
+
   const lateEndTime = addMinutesToTime(currentCfg?.endTime || '07:15', 10);
   const isAutoLocked =
-    selectedDate !== todayKey ||
-    (selectedDate === todayKey && currentCfg && nowKey > lateEndTime);
+    !isBeforeSchoolStart &&
+    (selectedDate !== todayKey ||
+      (selectedDate === todayKey && currentCfg && nowKey > lateEndTime));
 
   const isEffectivelyClosed = dayData.status === 'closed' || isAutoLocked;
 
@@ -1778,10 +1828,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   });
 
   const isBeforeStartTime =
-    selectedDate === todayKey &&
-    currentCfg &&
-    Boolean(currentCfg.startTime) &&
-    nowKey < currentCfg.startTime;
+    isBeforeSchoolStart ||
+    (selectedDate === todayKey &&
+      currentCfg &&
+      Boolean(currentCfg.startTime) &&
+      nowKey < currentCfg.startTime);
 
   const isFutureDate = selectedDate > todayKey;
 
@@ -1806,7 +1857,10 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   let bannerClass = 'bg-[#EAE7DD] text-[#5B6A61]';
   let bannerText = 'Đã khóa sổ điểm danh cho ngày này.';
 
-  if (!isEffectivelyClosed) {
+  if (isBeforeSchoolStart && schoolStartRule.enabled && schoolStartRule.startDate) {
+    bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40';
+    bannerText = `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${schoolStartRule.startTime} ngày ${fmtDateVN(schoolStartRule.startDate)}). Các số liệu trước mốc này không tính vào vắng mặt hay báo cáo chuyên cần.`;
+  } else if (!isEffectivelyClosed) {
     if (!currentCfg || currentCfg.lat === 0) {
       bannerClass = 'bg-[#F5E6D0] text-[#7A521E]';
       bannerText = 'Lớp chưa được cấu hình vị trí & khung giờ.';
@@ -2653,7 +2707,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                       : 'Xác nhận báo cáo'}
                   </span>
                 </button>
-                {!isAutoLocked && (
+                {!isAutoLocked && !isBeforeSchoolStart && (
                   dayData.status === 'open' ? (
                     <button
                       id="btnCloseDay"

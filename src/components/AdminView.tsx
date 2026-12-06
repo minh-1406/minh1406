@@ -72,6 +72,9 @@ import {
   toSchoolSlug,
   ACTIVE_SCHOOL_STORAGE_KEY,
   buildSchoolUrl,
+  getSchoolAttendanceStart,
+  isClassSessionBeforeAttendanceStart,
+  isBeforeSchoolAttendanceStart,
 } from '../utils/storage';
 import systemLogoImg from '../assets/images/app-logo.jpg';
 import {
@@ -94,6 +97,7 @@ import { AdminFlaggedModal } from './AdminFlaggedModal';
 import { AdminExcuseAuditModal } from './AdminExcuseAuditModal';
 import { AdminLiveActivityModal } from './AdminLiveActivityModal';
 import { AdminShiftScheduleModal } from './AdminShiftScheduleModal';
+import { AdminAttendanceStartModal } from './AdminAttendanceStartModal';
 
 interface AdminViewProps {
   onOpenLightbox: (data: any) => void;
@@ -155,6 +159,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // System Settings state (BGH)
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showShiftScheduleModal, setShowShiftScheduleModal] = useState<boolean>(false);
+  const [showAttendanceStartModal, setShowAttendanceStartModal] = useState<boolean>(false);
   const [lateDaysInput, setLateDaysInput] = useState<number>(getMaxLateDays());
   const [newMasterPin, setNewMasterPin] = useState<string>('');
   const [confirmMasterPin, setConfirmMasterPin] = useState<string>('');
@@ -812,6 +817,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Compute school-wide stats
   const todayKey = localDateKey();
   const nowKey = localTimeKey();
+  const schoolAttendanceStart = getSchoolAttendanceStart();
+  const isSelectedDateBeforeSchoolStart = isBeforeSchoolAttendanceStart(
+    selectedDate,
+    selectedDate === todayKey ? nowKey : '23:59',
+    schoolAttendanceStart
+  );
 
   const allClassStats = classList.map((lop) => {
     const roster = getRoster(lop);
@@ -819,9 +830,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const day = getDayData(lop, selectedDate);
     const records = day.records || {};
 
+    const isBeforeSchoolStart = isClassSessionBeforeAttendanceStart(selectedDate, cfg, nowKey);
     const isAutoLocked =
-      selectedDate !== todayKey ||
-      (selectedDate === todayKey && cfg && nowKey > cfg.endTime);
+      !isBeforeSchoolStart &&
+      (selectedDate !== todayKey ||
+        (selectedDate === todayKey && cfg && nowKey > cfg.endTime));
     const isEffectivelyClosed = day.status === 'closed' || isAutoLocked;
 
     let present = 0;
@@ -1107,6 +1120,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
             >
               <Clock className="w-3.5 h-3.5 text-emerald-200" />
               <span>Giờ ĐD (Sáng/Chiều)</span>
+            </button>
+          )}
+
+          {!isUnion && (
+            <button
+              type="button"
+              onClick={() => setShowAttendanceStartModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#2A4D42] hover:bg-[#345c50] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer border border-emerald-500/30"
+              title="BGH cài đặt ngày và giờ (24h) bắt đầu tính điểm danh cho toàn trường"
+            >
+              <Calendar className="w-3.5 h-3.5 text-amber-300" />
+              <span>Mốc bắt đầu ĐD</span>
+              {schoolAttendanceStart.enabled && schoolAttendanceStart.startDate && (
+                <span className="px-1.5 py-0.2 bg-amber-400/20 text-amber-200 rounded text-[10px] font-mono">
+                  {fmtDateVN(schoolAttendanceStart.startDate)}
+                </span>
+              )}
             </button>
           )}
 
@@ -1402,7 +1432,26 @@ export const AdminView: React.FC<AdminViewProps> = ({
             )}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {schoolAttendanceStart.enabled && schoolAttendanceStart.startDate && (
+            isUnion ? (
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#8C5E14] bg-[#FEF7EC] px-2.5 py-1 rounded-lg border border-[#C98A3B]/40"
+                title="Mốc BGH bắt đầu tính điểm danh toàn trường"
+              >
+                📅 Bắt đầu tính ĐD: {schoolAttendanceStart.startTime} • {fmtDateVN(schoolAttendanceStart.startDate)}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAttendanceStartModal(true)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#8C5E14] bg-[#FEF7EC] hover:bg-[#f9ebd4] px-2.5 py-1 rounded-lg border border-[#C98A3B]/40 cursor-pointer transition-colors"
+                title="Bấm để chỉnh sửa ngày giờ bắt đầu tính điểm danh toàn trường"
+              >
+                📅 Bắt đầu tính ĐD: {schoolAttendanceStart.startTime} • {fmtDateVN(schoolAttendanceStart.startDate)}
+              </button>
+            )
+          )}
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#245346] bg-[#D1E6DC] px-2.5 py-1 rounded-lg border border-[#3E7C6B]/30">
             <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse shrink-0"></span>
             Đồng bộ thời gian thực ({fmtTime(lastSyncTime.getTime())})
@@ -1605,6 +1654,37 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               );
             })()}
+            {/* Setting 3b: School-wide Attendance Start Date & Time (24h) */}
+            <div className="md:col-span-2 bg-[#FEF7EC]/80 border border-[#C98A3B]/40 rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <span className="text-xs font-extrabold text-[#1B241F] flex items-center gap-1.5 uppercase tracking-wide">
+                  <Calendar className="w-4 h-4 text-[#C98A3B]" />
+                  Ngày &amp; Giờ bắt đầu tính điểm danh toàn trường (24h)
+                </span>
+                <p className="text-[11px] text-[#5B6A61] leading-relaxed">
+                  Quy định thời điểm chính thức bắt đầu tính chuyên cần cho toàn trường. Trước mốc này, hệ thống chưa mở điểm danh, không ghi nhận vắng không phép và không đưa vào báo cáo thống kê.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-bold">
+                  {schoolAttendanceStart.enabled && schoolAttendanceStart.startDate ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-white text-[#8C5E14] border border-[#C98A3B]/40 font-mono">
+                      📅 Từ {schoolAttendanceStart.startTime} ngày {fmtDateVN(schoolAttendanceStart.startDate)}
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-lg bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/30">
+                      ✅ Chưa giới hạn — Tính tất cả các ngày
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAttendanceStartModal(true)}
+                className="px-4 py-2.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs shrink-0 flex items-center justify-center gap-1.5"
+              >
+                <Calendar className="w-3.5 h-3.5 text-amber-300" />
+                <span>Cài đặt ngày giờ bắt đầu</span>
+              </button>
+            </div>
             {/* Setting 4: Old Proof Photo Cleanup */}
             <div className="md:col-span-2 bg-white border border-[#D7DCCB] rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
@@ -1630,6 +1710,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Pre-start Notice Banner when selectedDate is before school-wide start threshold */}
+      {isSelectedDateBeforeSchoolStart && schoolAttendanceStart.enabled && schoolAttendanceStart.startDate && (
+        <div className="bg-[#FEF7EC] border-[1.5px] border-[#C98A3B] text-[#7A521E] rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm">
+            <AlertCircle className="w-5 h-5 text-[#C98A3B] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-extrabold text-[#1B241F]">
+                Ngày {fmtDateVN(selectedDate)} nằm trước mốc bắt đầu tính điểm danh toàn trường
+              </div>
+              <p className="text-xs text-[#7A521E] mt-0.5">
+                BGH đã thiết lập bắt đầu tính điểm danh từ{' '}
+                <b className="font-mono">{schoolAttendanceStart.startTime}</b> ngày{' '}
+                <b>{fmtDateVN(schoolAttendanceStart.startDate)}</b>. Các lớp chưa tự động khóa vắng mặt, chưa mở điểm danh và không tính ngày này vào thống kê chuyên cần.
+              </p>
+            </div>
+          </div>
+          {!isUnion && (
+            <button
+              type="button"
+              onClick={() => setShowAttendanceStartModal(true)}
+              className="px-3 py-1.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Chỉnh mốc bắt đầu
+            </button>
+          )}
         </div>
       )}
 
@@ -2023,12 +2131,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             const rec: AttendanceRecord | undefined =
                               currentDetailClass.records[s.id];
                             
-                            const cfg = getClassConfig(currentDetailClass.className);
+                            const cfg = currentDetailClass.cfg || getClassConfig(currentDetailClass.lop);
                             const todayKey = localDateKey();
                             const nowKey = localTimeKey();
+                            const isBeforeSchoolStart = isClassSessionBeforeAttendanceStart(selectedDate, cfg, nowKey);
                             const isAutoLocked =
-                              selectedDate !== todayKey ||
-                              (selectedDate === todayKey && cfg && nowKey > cfg.endTime);
+                              !isBeforeSchoolStart &&
+                              (selectedDate !== todayKey ||
+                                (selectedDate === todayKey && cfg && nowKey > cfg.endTime));
                             const isEffectivelyClosed = currentDetailClass.day.status === 'closed' || isAutoLocked;
 
                             const status = rec?.status || (isEffectivelyClosed ? 'absent' : 'none');
@@ -2478,6 +2588,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
           onSaved={(msg) => {
             refreshData();
             setSchoolBannerFeedback({ type: 'success', msg });
+          }}
+        />
+      )}
+
+      {!isUnion && (
+        <AdminAttendanceStartModal
+          isOpen={showAttendanceStartModal}
+          onClose={() => setShowAttendanceStartModal(false)}
+          onSaved={(msg) => {
+            refreshData();
+            setSchoolBannerFeedback({ type: 'success', msg });
+            setSettingsFeedback({ type: 'success', msg });
           }}
         />
       )}

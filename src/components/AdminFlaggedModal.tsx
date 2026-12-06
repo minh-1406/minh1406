@@ -1,7 +1,13 @@
 import React, { useMemo } from 'react';
 import { X, AlertTriangle, Search, Clock, ShieldAlert } from 'lucide-react';
 import { DayData } from '../types';
-import { getSchoolId, fmtDateVN, fmtTime } from '../utils/storage';
+import {
+  getSchoolId,
+  fmtDateVN,
+  fmtTime,
+  getClassConfig,
+  isClassSessionBeforeAttendanceStart,
+} from '../utils/storage';
 
 interface AdminFlaggedModalProps {
   isOpen: boolean;
@@ -41,6 +47,11 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
             
             // Find proper class name from slug
             const lopName = classList.find(c => c.replace(/\s+/g, '').toLowerCase() === slug) || slug.toUpperCase();
+
+            // Skip sessions before BGH school-wide attendance start threshold
+            if (isClassSessionBeforeAttendanceStart(dateStr, getClassConfig(lopName))) {
+              continue;
+            }
 
             const targetDateObj = new Date(`${dateStr}T00:00:00`);
             // Target date end: 23:59:59
