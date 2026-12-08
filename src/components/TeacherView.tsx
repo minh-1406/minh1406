@@ -73,6 +73,14 @@ import {
   isClassSessionBeforeAttendanceStart,
   isBeforeSchoolAttendanceStart,
   acquireConvergedGpsPosition,
+  isExtraSessionDateKey,
+  extractBaseDateKey,
+  buildSessionDateKey,
+  WEEKDAY_OPTIONS,
+  isExtraShiftScheduledForDate,
+  getExtraShiftSubjectForDate,
+  getEffectiveSessionConfig,
+  getWeekdayLabel,
 } from '../utils/storage';
 import {
   syncSaveDayData,
@@ -424,6 +432,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       return;
     }
     const effectiveLate = getEffectiveLateMinutes(config, getSchoolShiftSchedules());
+    const extraWin = getEffectiveSessionConfig(config, 'extra', getSchoolShiftSchedules());
     const newCfg: ClassConfig = {
       lat: pendingLat,
       lng: pendingLng,
@@ -433,16 +442,27 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       excuseDeadline: config.excuseDeadline || '17:00',
       lateMinutes: effectiveLate,
       ...(config.shift ? { shift: config.shift } : {}),
+      enableExtraShift: Boolean(config.enableExtraShift),
+      extraStartTime: config.extraStartTime || extraWin.startTime,
+      extraEndTime: config.extraEndTime || extraWin.endTime,
+      extraLateMinutes:
+        typeof config.extraLateMinutes === 'number' ? config.extraLateMinutes : extraWin.lateMinutes,
+      extraShiftDays: Array.isArray(config.extraShiftDays) ? config.extraShiftDays : [1, 3, 5],
+      extraShiftLabel: (config.extraShiftLabel || '').trim(),
+      extraShiftSubjects: config.extraShiftSubjects || {},
     };
     setConfig(newCfg);
     setClassConfig(selectedLop, newCfg);
     syncSaveClassConfig(selectedLop, newCfg);
+    const extraLogText = newCfg.enableExtraShift
+      ? ` • Trái buổi: Bật (${newCfg.extraStartTime}-${newCfg.extraEndTime}, +${newCfg.extraLateMinutes}p trễ)`
+      : ' • Trái buổi: Tắt';
     syncAppendClassLog(selectedLop, {
       actorRole: 'gvcn',
       actorName: `GVCN Lớp ${selectedLop}`,
       actorId: 'GVCN',
       actionTitle: 'GVCN lưu cấu hình GPS & Khung giờ',
-      details: `Bán kính: ${newCfg.radius}m • Giờ mở: ${newCfg.startTime} - ${newCfg.endTime} (+${effectiveLate}p trễ) • Hạn duyệt phép: ${newCfg.excuseDeadline}`,
+      details: `Bán kính: ${newCfg.radius}m • Giờ mở: ${newCfg.startTime} - ${newCfg.endTime} (+${effectiveLate}p trễ) • Hạn duyệt phép: ${newCfg.excuseDeadline}${extraLogText}`,
     });
     showFeedback(`Đã lưu cấu hình vị trí & khung giờ cho lớp ${selectedLop}`);
     loadClassData();
@@ -853,10 +873,13 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     const excuseDeadline = currentCfg?.excuseDeadline || '17:00';
     const nowKey = localTimeKey();
     const todayKey = localDateKey();
+    const baseSelectedDate = extractBaseDateKey(selectedDate);
+    const sessionMode = isExtraSessionDateKey(selectedDate) ? 'extra' : 'main';
+    const sessionWin = getEffectiveSessionConfig(currentCfg, sessionMode);
     const maxDays = getMaxLateDays();
     const windowCheck = isDateWithinLateWindow(selectedDate, maxDays);
 
-    if (selectedDate > todayKey) {
+    if (baseSelectedDate > todayKey) {
       showFeedback('Không thể điểm danh cho ngày trong tương lai.', 'error');
       return;
     }
@@ -872,25 +895,25 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
     // Cho phép đánh dấu "Vắng không phép" (absent) trong suốt thời hạn duyệt phép (trong ngày trước hạn chót hoặc trong số ngày cho phép của BGH)
     if (status === 'absent') {
-      const isTodayAllowed = selectedDate === todayKey && nowKey <= excuseDeadline;
-      const isLateAllowed = selectedDate < todayKey && windowCheck.isAllowed;
+      const isTodayAllowed = baseSelectedDate === todayKey && nowKey <= excuseDeadline;
+      const isLateAllowed = baseSelectedDate < todayKey && windowCheck.isAllowed;
       if (!isTodayAllowed && !isLateAllowed && dayData.status === 'closed') {
         showFeedback('Đã khóa sổ điểm danh và quá hạn xử lý vắng phép cho ngày này.', 'error');
         return;
       }
     } else {
-      if (selectedDate < todayKey) {
+      if (baseSelectedDate < todayKey) {
         showFeedback('Ngày này đã qua và đã khóa sổ điểm danh trực tiếp.', 'error');
         return;
       }
 
-      if (currentCfg && currentCfg.startTime && nowKey < currentCfg.startTime) {
-        showFeedback(`Chưa đến giờ điểm danh! Khung giờ điểm danh mở lúc ${currentCfg.startTime}.`, 'error');
+      if (currentCfg && sessionWin.startTime && nowKey < sessionWin.startTime) {
+        showFeedback(`Chưa đến giờ điểm danh! Khung giờ điểm danh mở lúc ${sessionWin.startTime}.`, 'error');
         return;
       }
 
-      if (currentCfg && currentCfg.endTime && nowKey > currentCfg.endTime) {
-        showFeedback(`Đã hết giờ điểm danh! Khung giờ điểm danh đã đóng lúc ${currentCfg.endTime}.`, 'error');
+      if (currentCfg && sessionWin.endTime && nowKey > sessionWin.endTime) {
+        showFeedback(`Đã hết giờ điểm danh! Khung giờ điểm danh đã đóng lúc ${sessionWin.endTime}.`, 'error');
         return;
       }
 
@@ -1104,7 +1127,8 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
     // Check BGH attendance start date & late window
     const startCfg = getSchoolAttendanceStart();
-    if (startCfg.enabled && startCfg.startDate && selectedDate < startCfg.startDate) {
+    const baseSelectedDate = extractBaseDateKey(selectedDate);
+    if (startCfg.enabled && startCfg.startDate && baseSelectedDate < startCfg.startDate) {
       showFeedback(
         `Ngày ${fmtDateVN(selectedDate)} nằm trước ngày BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}).`,
         'error'
@@ -1116,9 +1140,9 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     const maxDays = getMaxLateDays();
     const windowCheck = isDateWithinLateWindow(selectedDate, maxDays);
 
-    const isToday = selectedDate === todayKey;
-    const isFuture = selectedDate > todayKey;
-    const isLateExcuseActive = selectedDate < todayKey && windowCheck.isAllowed;
+    const isToday = baseSelectedDate === todayKey;
+    const isFuture = baseSelectedDate > todayKey;
+    const isLateExcuseActive = baseSelectedDate < todayKey && windowCheck.isAllowed;
 
     // GVCN is teacher in charge — GVCN can ALWAYS record excuse for today or past days within BGH window
     const canProcessExcuse = isToday || isLateExcuseActive;
@@ -1442,10 +1466,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     const maxDays = getMaxLateDays();
     const windowCheck = isDateWithinLateWindow(selectedDate, maxDays);
 
-    const isToday = selectedDate === todayKey;
-    const isFuture = selectedDate > todayKey;
+    const baseSelectedDate = extractBaseDateKey(selectedDate);
+    const isToday = baseSelectedDate === todayKey;
+    const isFuture = baseSelectedDate > todayKey;
     const isSameDayExcuseActive = isToday && nowKey <= excuseDeadline;
-    const isLateExcuseActive = selectedDate < todayKey && windowCheck.isAllowed;
+    const isLateExcuseActive = baseSelectedDate < todayKey && windowCheck.isAllowed;
     const canProcessExcuse = isSameDayExcuseActive || isLateExcuseActive;
 
     if (!canProcessExcuse) {
@@ -1815,19 +1840,25 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   // Status banner logic
   const nowKey = localTimeKey();
   const todayKey = localDateKey();
+  const baseSelectedDate = extractBaseDateKey(selectedDate);
+  const isViewingExtraSession = isExtraSessionDateKey(selectedDate);
   const currentCfg = getClassConfig(selectedLop);
+  const activeSessionWin = getEffectiveSessionConfig(
+    currentCfg,
+    isViewingExtraSession ? 'extra' : 'main'
+  );
   const maxLateDays = getMaxLateDays();
   const windowCheck = isDateWithinLateWindow(selectedDate, maxLateDays);
 
   const schoolStartRule = getSchoolAttendanceStart();
   const isBeforeSchoolStart = isClassSessionBeforeAttendanceStart(selectedDate, currentCfg, nowKey);
 
-  const lateMinutes = getEffectiveLateMinutes(currentCfg);
-  const lateEndTime = addMinutesToTime(currentCfg?.endTime || '07:15', lateMinutes);
+  const lateMinutes = activeSessionWin.lateMinutes;
+  const lateEndTime = activeSessionWin.lateEndTime;
   const isAutoLocked =
     !isBeforeSchoolStart &&
-    (selectedDate !== todayKey ||
-      (selectedDate === todayKey && currentCfg && nowKey > lateEndTime));
+    (baseSelectedDate !== todayKey ||
+      (baseSelectedDate === todayKey && currentCfg && nowKey > lateEndTime));
 
   const isEffectivelyClosed = dayData.status === 'closed' || isAutoLocked;
 
@@ -1842,26 +1873,26 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
   const isBeforeStartTime =
     isBeforeSchoolStart ||
-    (selectedDate === todayKey &&
+    (baseSelectedDate === todayKey &&
       currentCfg &&
-      Boolean(currentCfg.startTime) &&
-      nowKey < currentCfg.startTime);
+      Boolean(activeSessionWin.startTime) &&
+      nowKey < activeSessionWin.startTime);
 
-  const isFutureDate = selectedDate > todayKey;
+  const isFutureDate = baseSelectedDate > todayKey;
 
   const isAttendanceActive =
-    selectedDate === todayKey &&
+    baseSelectedDate === todayKey &&
     !isEffectivelyClosed &&
     !isBeforeStartTime &&
     !isFutureDate;
 
   const excuseDeadline = currentCfg?.excuseDeadline || '17:00';
   const isSameDayExcuseActive =
-    selectedDate === todayKey &&
+    baseSelectedDate === todayKey &&
     nowKey <= excuseDeadline;
 
   const isLateExcuseActive =
-    selectedDate < todayKey &&
+    baseSelectedDate < todayKey &&
     windowCheck.isAllowed; // within N days allowed by BGH
 
   const canProcessExcuse = isSameDayExcuseActive || isLateExcuseActive;
@@ -1869,42 +1900,45 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
   let bannerClass = 'bg-[#EAE7DD] text-[#5B6A61]';
   let bannerText = 'Đã khóa sổ điểm danh cho ngày này.';
+  const sessionBannerPrefix = isViewingExtraSession
+    ? `[TRÁI BUỔI / HỌC THÊM: ${getExtraShiftSubjectForDate(currentCfg, selectedDate)}] `
+    : '';
 
   if (isBeforeSchoolStart && schoolStartRule.enabled && schoolStartRule.startDate) {
     bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40';
-    bannerText = `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${schoolStartRule.startTime} ngày ${fmtDateVN(schoolStartRule.startDate)}). Các số liệu trước mốc này không tính vào vắng mặt hay báo cáo chuyên cần.`;
+    bannerText = `${sessionBannerPrefix}Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${schoolStartRule.startTime} ngày ${fmtDateVN(schoolStartRule.startDate)}). Các số liệu trước mốc này không tính vào vắng mặt hay báo cáo chuyên cần.`;
   } else if (!isEffectivelyClosed) {
     if (!currentCfg || currentCfg.lat === 0) {
       bannerClass = 'bg-[#F5E6D0] text-[#7A521E]';
-      bannerText = 'Lớp chưa được cấu hình vị trí & khung giờ.';
-    } else if (nowKey < currentCfg.startTime) {
+      bannerText = `${sessionBannerPrefix}Lớp chưa được cấu hình vị trí & khung giờ.`;
+    } else if (nowKey < activeSessionWin.startTime) {
       bannerClass = 'bg-[#F5E6D0] text-[#7A521E]';
-      bannerText = `Chưa đến giờ — điểm danh tự động mở lúc ${currentCfg.startTime}.`;
-    } else if (nowKey <= currentCfg.endTime) {
+      bannerText = `${sessionBannerPrefix}Chưa đến giờ — điểm danh tự động mở lúc ${activeSessionWin.startTime}.`;
+    } else if (nowKey <= activeSessionWin.endTime) {
       bannerClass = 'bg-[#E1EEE8] text-[#245346] border border-[#3E7C6B]/20';
       bannerText =
         lateMinutes > 0
-          ? `Đang mở điểm danh ĐÚNG GIỜ (${currentCfg.startTime} - ${currentCfg.endTime}). Điểm danh sau ${currentCfg.endTime} đến ${lateEndTime} sẽ tính ĐI MUỘN (+${lateMinutes} phút).`
-          : `Đang mở điểm danh ĐÚNG GIỜ (${currentCfg.startTime} - ${currentCfg.endTime}). Ca này không áp dụng khung đi muộn, quá ${currentCfg.endTime} tự động chốt Vắng không phép.`;
+          ? `${sessionBannerPrefix}Đang mở điểm danh ĐÚNG GIỜ (${activeSessionWin.startTime} - ${activeSessionWin.endTime}). Điểm danh sau ${activeSessionWin.endTime} đến ${lateEndTime} sẽ tính ĐI MUỘN (+${lateMinutes} phút).`
+          : `${sessionBannerPrefix}Đang mở điểm danh ĐÚNG GIỜ (${activeSessionWin.startTime} - ${activeSessionWin.endTime}). Ca này không áp dụng khung đi muộn, quá ${activeSessionWin.endTime} tự động chốt Vắng không phép.`;
     } else {
       bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/30';
-      bannerText = `Đã hết giờ điểm danh đúng giờ (${currentCfg.endTime}). Đang trong khung giờ ĐI MUỘN (+${lateMinutes} phút đến ${lateEndTime}). Quá ${lateEndTime} tự động chốt Vắng không phép.`;
+      bannerText = `${sessionBannerPrefix}Đã hết giờ điểm danh đúng giờ (${activeSessionWin.endTime}). Đang trong khung giờ ĐI MUỘN (+${lateMinutes} phút đến ${lateEndTime}). Quá ${lateEndTime} tự động chốt Vắng không phép.`;
     }
   } else {
     if (isLateExcuseActive) {
       bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/30';
-      bannerText = `Sổ điểm danh trực tiếp đã khóa (đã quá ${lateEndTime}). Cho phép tiếp nhận & duyệt đơn xin phép bổ sung trễ (${windowCheck.diffDays}/${maxLateDays} ngày) theo quy định Ban Giám Hiệu.`;
-    } else if (selectedDate < todayKey) {
+      bannerText = `${sessionBannerPrefix}Sổ điểm danh trực tiếp đã khóa (đã quá ${lateEndTime}). Cho phép tiếp nhận & duyệt đơn xin phép bổ sung trễ (${windowCheck.diffDays}/${maxLateDays} ngày) theo quy định Ban Giám Hiệu.`;
+    } else if (baseSelectedDate < todayKey) {
       if (windowCheck.isExpired) {
         bannerClass = 'bg-[#EAE7DD] text-[#5B6A61] border border-[#D7DCCB]';
-        bannerText = `Đã khóa sổ hoàn toàn (Đã quá thời hạn ${maxLateDays} ngày cho phép nộp & duyệt phép trễ theo quy định của Ban Giám Hiệu).`;
+        bannerText = `${sessionBannerPrefix}Đã khóa sổ hoàn toàn (Đã quá thời hạn ${maxLateDays} ngày cho phép nộp & duyệt phép trễ theo quy định của Ban Giám Hiệu).`;
       } else {
-        bannerText = 'Đã khóa sổ điểm danh (Ngày cũ).';
+        bannerText = `${sessionBannerPrefix}Đã khóa sổ điểm danh (Ngày cũ).`;
       }
     } else if (dayData.status === 'closed') {
-      bannerText = 'Đã khóa sổ điểm danh (Đóng thủ công).';
+      bannerText = `${sessionBannerPrefix}Đã khóa sổ điểm danh (Đóng thủ công).`;
     } else {
-      bannerText = `Đã hết giờ điểm danh tự động (kết thúc lúc ${lateEndTime}). Tự động chốt Vắng không phép cho các HS chưa điểm danh.` + (isSameDayExcuseActive ? ` GVCN vẫn có toàn quyền duyệt chuyển sang Vắng có phép/Nợ đơn trước ${excuseDeadline}.` : '');
+      bannerText = `${sessionBannerPrefix}Đã hết giờ điểm danh tự động (kết thúc lúc ${lateEndTime}). Tự động chốt Vắng không phép cho các HS chưa điểm danh.` + (isSameDayExcuseActive ? ` GVCN vẫn có toàn quyền duyệt chuyển sang Vắng có phép/Nợ đơn trước ${excuseDeadline}.` : '');
     }
   }
 
@@ -2288,23 +2322,85 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-[#D7DCCB] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#5B6A61]" />
-                <label
-                  htmlFor="teacherDateInput"
-                  className="text-xs font-bold text-[#1B241F] uppercase tracking-wider"
-                >
-                  Ngày xem điểm danh:
-                </label>
+            <div className="mt-4 pt-3 border-t border-[#D7DCCB] space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-[#5B6A61]" />
+                  <label
+                    htmlFor="teacherDateInput"
+                    className="text-xs font-bold text-[#1B241F] uppercase tracking-wider"
+                  >
+                    Ngày xem điểm danh ({getWeekdayLabel(selectedDate)}):
+                  </label>
+                </div>
+                <input
+                  id="teacherDateInput"
+                  type="date"
+                  value={baseSelectedDate}
+                  onChange={(e) =>
+                    setSelectedDate(
+                      buildSessionDateKey(
+                        e.target.value,
+                        isViewingExtraSession ? 'extra' : 'main'
+                      )
+                    )
+                  }
+                  className="bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3.5 py-1.5 text-sm text-[#1B241F] font-semibold focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                />
               </div>
-              <input
-                id="teacherDateInput"
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3.5 py-1.5 text-sm text-[#1B241F] font-semibold focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
-              />
+
+              {/* Bộ chọn Ca học: Chính khóa vs Trái buổi (Học thêm / Phụ đạo) */}
+              {(() => {
+                const mainWin = getEffectiveSessionConfig(config, 'main');
+                const extraWin = getEffectiveSessionConfig(config, 'extra');
+                const isScheduledExtraToday = isExtraShiftScheduledForDate(config, baseSelectedDate);
+                const extraSubjectName = getExtraShiftSubjectForDate(config, baseSelectedDate);
+                return (
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 bg-[#EEF1E7] p-2 rounded-xl border border-[#D7DCCB]">
+                    <div className="text-xs font-bold text-[#1B241F] px-2 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-[#3E7C6B]" />
+                      <span>Chọn buổi điểm danh trong ngày:</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 max-w-2xl">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate(buildSessionDateKey(baseSelectedDate, 'main'))}
+                        className={`px-3 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-between gap-2 border ${
+                          !isViewingExtraSession
+                            ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-xs'
+                            : 'bg-white text-[#1B241F] border-[#D7DCCB] hover:bg-[#F7F6F0]'
+                        }`}
+                      >
+                        <span>☀️ Buổi học chính khóa</span>
+                        <span className="text-[11px] font-mono opacity-90">
+                          {mainWin.startTime}–{mainWin.endTime}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate(buildSessionDateKey(baseSelectedDate, 'extra'))}
+                        className={`px-3 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-between gap-2 border ${
+                          isViewingExtraSession
+                            ? 'bg-[#8C5E14] text-white border-[#8C5E14] shadow-xs'
+                            : 'bg-white text-[#7A521E] border-[#C98A3B]/40 hover:bg-[#FEF7EC]'
+                        }`}
+                      >
+                        <span className="truncate">
+                          📚 Trái buổi / Học thêm ({extraSubjectName})
+                        </span>
+                        <span className="text-[10px] font-mono shrink-0 px-1.5 py-0.5 rounded bg-black/10">
+                          {config.enableExtraShift
+                            ? isScheduledExtraToday
+                              ? `${extraWin.startTime}–${extraWin.endTime}`
+                              : `Ngoài lịch (${extraWin.startTime}–${extraWin.endTime})`
+                            : 'Chưa bật'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -2516,6 +2612,248 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
               <p className="text-[11px] text-[#5B6A61] mt-1">
                 💡 <span className="font-semibold">Hạn chót duyệt phép:</span> Sau giờ này, giáo viên không thể bấm duyệt đơn hay sửa phép cho ngày đó nữa (nhằm đảm bảo tính minh bạch và tránh chạy điểm chuyên cần).
               </p>
+
+              {/* Cấu hình Điểm danh Trái buổi (Học thêm / Phụ đạo các môn khác) */}
+              {(() => {
+                const schoolShifts = getSchoolShiftSchedules();
+                const mainIsAfternoon =
+                  config.shift === 'afternoon' ||
+                  (!config.shift && Boolean(config.startTime && config.startTime >= '12:00'));
+                const oppositePreset = mainIsAfternoon ? schoolShifts.morning : schoolShifts.afternoon;
+                const extraStart = config.extraStartTime || oppositePreset.startTime;
+                const extraEnd = config.extraEndTime || oppositePreset.endTime;
+                const extraLate =
+                  typeof config.extraLateMinutes === 'number'
+                    ? config.extraLateMinutes
+                    : oppositePreset.lateMinutes;
+                const selectedDays = Array.isArray(config.extraShiftDays)
+                  ? config.extraShiftDays
+                  : [1, 3, 5];
+                const subjectsMap = config.extraShiftSubjects || {};
+
+                const toggleExtraDay = (dayNum: number) => {
+                  const next = selectedDays.includes(dayNum)
+                    ? selectedDays.filter((d) => d !== dayNum)
+                    : [...selectedDays, dayNum].sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
+                  setConfig((prev) => ({
+                    ...prev,
+                    extraShiftDays: next,
+                  }));
+                };
+
+                return (
+                  <div className="mt-3 p-4 rounded-xl bg-[#FEF7EC]/80 border-[1.5px] border-[#C98A3B]/40 space-y-3.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div>
+                        <div className="text-xs sm:text-sm font-extrabold text-[#7A521E] flex items-center gap-2">
+                          <span>📚 Điểm danh Trái buổi (Học thêm / Phụ đạo các môn khác)</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                              config.enableExtraShift
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-[#EAE7DD] text-[#5B6A61]'
+                            }`}
+                          >
+                            {config.enableExtraShift ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#5B6A61] mt-0.5">
+                          Dùng khi lớp học chính khóa {mainIsAfternoon ? 'Ca chiều' : 'Ca sáng'} nhưng có học thêm / phụ đạo các môn khác vào{' '}
+                          <b>{mainIsAfternoon ? 'buổi sáng' : 'buổi chiều'}</b> một số buổi trong tuần.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            enableExtraShift: !prev.enableExtraShift,
+                            extraStartTime: prev.extraStartTime || oppositePreset.startTime,
+                            extraEndTime: prev.extraEndTime || oppositePreset.endTime,
+                            extraLateMinutes:
+                              typeof prev.extraLateMinutes === 'number'
+                                ? prev.extraLateMinutes
+                                : oppositePreset.lateMinutes,
+                            extraShiftDays: Array.isArray(prev.extraShiftDays)
+                              ? prev.extraShiftDays
+                              : [1, 3, 5],
+                          }))
+                        }
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 border ${
+                          config.enableExtraShift
+                            ? 'bg-[#8C5E14] text-white border-[#8C5E14] shadow-xs'
+                            : 'bg-white text-[#7A521E] border-[#C98A3B] hover:bg-[#FEF7EC]'
+                        }`}
+                      >
+                        {config.enableExtraShift
+                          ? '✓ Đã bật điểm danh trái buổi (Bấm để tắt)'
+                          : '+ Bật điểm danh trái buổi (Học thêm)'}
+                      </button>
+                    </div>
+
+                    {config.enableExtraShift && (
+                      <div className="pt-2 border-t border-[#C98A3B]/30 space-y-3.5">
+                        {/* Quick presets for extra shift */}
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-[#7A521E]">Chọn nhanh khung giờ trái buổi:</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfig((prev) => ({
+                                ...prev,
+                                extraStartTime: oppositePreset.startTime,
+                                extraEndTime: oppositePreset.endTime,
+                                extraLateMinutes: oppositePreset.lateMinutes,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#FEF7EC] text-[#7A521E] border border-[#C98A3B]/50 font-semibold cursor-pointer"
+                          >
+                            {mainIsAfternoon
+                              ? `☀️ Giờ Ca sáng BGH (${schoolShifts.morning.startTime}–${schoolShifts.morning.endTime})`
+                              : `🌤️ Giờ Ca chiều BGH (${schoolShifts.afternoon.startTime}–${schoolShifts.afternoon.endTime})`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfig((prev) => ({
+                                ...prev,
+                                extraStartTime: mainIsAfternoon ? '07:30' : '13:30',
+                                extraEndTime: mainIsAfternoon ? '08:15' : '14:15',
+                                extraLateMinutes: 10,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#FEF7EC] text-[#7A521E] border border-[#C98A3B]/50 font-semibold cursor-pointer"
+                          >
+                            {mainIsAfternoon ? '⏰ Ca học thêm sáng (07:30–08:15)' : '⏰ Ca học thêm chiều (13:30–14:15)'}
+                          </button>
+                        </div>
+
+                        {/* Time inputs for extra shift */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#1B241F] mb-1">
+                              Bắt đầu điểm danh trái buổi (24h)
+                            </label>
+                            <Time24Input
+                              value={extraStart}
+                              ariaLabel="Bắt đầu điểm danh trái buổi"
+                              onChange={(val) => setConfig((prev) => ({ ...prev, extraStartTime: val }))}
+                              className="w-full bg-white border-[1.5px] border-[#D7DCCB] px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#1B241F] mb-1">
+                              Khóa sổ điểm danh trái buổi (24h)
+                            </label>
+                            <Time24Input
+                              value={extraEnd}
+                              ariaLabel="Khóa sổ điểm danh trái buổi"
+                              onChange={(val) => setConfig((prev) => ({ ...prev, extraEndTime: val }))}
+                              className="w-full bg-white border-[1.5px] border-[#D7DCCB] px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#1B241F] mb-1">
+                              Thời gian cho phép đi muộn (phút)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="120"
+                              value={extraLate}
+                              onChange={(e) =>
+                                setConfig((prev) => ({
+                                  ...prev,
+                                  extraLateMinutes: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                }))
+                              }
+                              className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Weekday selection */}
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-bold text-[#1B241F]">
+                            Các buổi trong tuần có lịch học trái buổi / học thêm:
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {WEEKDAY_OPTIONS.map((w) => {
+                              const active = selectedDays.includes(w.day);
+                              return (
+                                <button
+                                  key={w.day}
+                                  type="button"
+                                  onClick={() => toggleExtraDay(w.day)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
+                                    active
+                                      ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-2xs'
+                                      : 'bg-white text-[#5B6A61] border-[#D7DCCB] hover:bg-[#EEF1E7]'
+                                  }`}
+                                >
+                                  {active ? `✓ ${w.fullLabel}` : w.fullLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Subject names */}
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#1B241F] mb-1">
+                              Tên môn học thêm / Ghi chú chung cho buổi trái buổi:
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="VD: Học thêm buổi chiều (Toán, Lý, Anh văn)..."
+                              value={config.extraShiftLabel || ''}
+                              onChange={(e) =>
+                                setConfig((prev) => ({ ...prev, extraShiftLabel: e.target.value }))
+                              }
+                              className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-xs sm:text-sm text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+                            />
+                          </div>
+
+                          {selectedDays.length > 0 && (
+                            <div className="bg-white/90 border border-[#D7DCCB] rounded-xl p-3 space-y-2">
+                              <div className="text-[11px] font-bold text-[#5B6A61]">
+                                Ghi chú tên môn học cụ thể cho từng thứ đã chọn (Tùy chọn):
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {WEEKDAY_OPTIONS.filter((w) => selectedDays.includes(w.day)).map((w) => (
+                                  <div key={w.day} className="flex items-center gap-1.5">
+                                    <span className="text-xs font-bold text-[#1F3B32] w-14 shrink-0">
+                                      {w.fullLabel}:
+                                    </span>
+                                    <input
+                                      type="text"
+                                      placeholder="VD: Toán - Anh"
+                                      value={subjectsMap[String(w.day)] || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setConfig((prev) => ({
+                                          ...prev,
+                                          extraShiftSubjects: {
+                                            ...(prev.extraShiftSubjects || {}),
+                                            [String(w.day)]: val,
+                                          },
+                                        }));
+                                      }}
+                                      className="flex-1 bg-[#F7F6F0] border border-[#D7DCCB] rounded-lg px-2.5 py-1 text-xs text-[#1B241F] focus:outline-none focus:border-[#3E7C6B]"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center gap-3 pt-1">
                 <button

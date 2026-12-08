@@ -35,6 +35,15 @@ export interface ClassConfig {
   excuseDeadline?: string; // "17:00" - Hạn chót duyệt/xử lý đơn nghỉ phép
   shift?: AttendanceShift; // Ca sáng hoặc Ca chiều do BGH thiết lập
   lateMinutes?: number; // Thời gian cho phép đi muộn (phút) theo ca học BGH cài đặt
+
+  // Cấu hình điểm danh trái buổi (Học thêm / Phụ đạo / Môn khác)
+  enableExtraShift?: boolean; // Cho phép điểm danh trái buổi
+  extraStartTime?: string; // Giờ mở điểm danh trái buổi (VD: "13:30" hoặc "12:45")
+  extraEndTime?: string; // Giờ khóa sổ điểm danh trái buổi (VD: "14:15" hoặc "13:15")
+  extraLateMinutes?: number; // Số phút cho phép đi muộn của buổi trái buổi
+  extraShiftDays?: number[]; // Các thứ trong tuần có lịch học trái buổi (1=T2 ... 6=T7, 0=CN)
+  extraShiftLabel?: string; // Tên môn / ghi chú chung cho buổi trái buổi (VD: "Học thêm buổi chiều")
+  extraShiftSubjects?: Record<string, string>; // Tên môn học thêm theo từng thứ (VD: { "1": "Toán", "3": "Tiếng Anh" })
 }
 
 export interface TeacherAuthState {

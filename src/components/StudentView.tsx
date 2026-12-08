@@ -42,6 +42,11 @@ import {
   getEffectiveLateMinutes,
   acquireConvergedGpsPosition,
   evaluateIndoorFriendlyGeofence,
+  buildSessionDateKey,
+  getEffectiveSessionConfig,
+  isExtraShiftScheduledForDate,
+  getExtraShiftSubjectForDate,
+  getWeekdayLabel,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
@@ -76,6 +81,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
   const [lopList, setLopList] = useState<string[]>([]);
   const [studentId, setStudentId] = useState<string>('');
   const [studentName, setStudentName] = useState<string>('');
+  const [studentSessionMode, setStudentSessionMode] = useState<'main' | 'extra'>('main');
+  const [excuseSessionMode, setExcuseSessionMode] = useState<'main' | 'extra'>('main');
 
   // Status message for check-in
   const [checkinStatus, setCheckinStatus] = useState<{
@@ -165,19 +172,21 @@ export const StudentView: React.FC<StudentViewProps> = ({
       };
     }
 
-    const lateMinutes = getEffectiveLateMinutes(cfg);
-    const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
+    const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
+    const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
+    const { startTime, endTime, lateMinutes, lateEndTime } = sessionWin;
 
     const today = localDateKey();
-    const freshDay = getDayData(lop, today);
+    const activeTodayKey = buildSessionDateKey(today, effectiveMode);
+    const freshDay = getDayData(lop, activeTodayKey);
     if (freshDay.status === 'closed') {
       return {
         allowed: false,
         isLateWindow: false,
-        reason: 'Giáo viên đã đóng / khóa sổ điểm danh hôm nay. Ban Cán Sự không thể tiếp tục điểm danh hộ!',
+        reason: `Giáo viên đã đóng / khóa sổ điểm danh hôm nay (${sessionWin.sessionLabel}). Ban Cán Sự không thể tiếp tục điểm danh hộ!`,
         shortReason: 'Giáo viên đã đóng sổ điểm danh',
-        startTime: cfg.startTime,
-        endTime: cfg.endTime,
+        startTime,
+        endTime,
         lateEndTime,
         lateMinutes,
       };
@@ -192,21 +201,21 @@ export const StudentView: React.FC<StudentViewProps> = ({
         isLateWindow: false,
         reason: `Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Ban Cán Sự chưa thể điểm danh hộ!`,
         shortReason: `Bắt đầu từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}`,
-        startTime: cfg.startTime,
-        endTime: cfg.endTime,
+        startTime,
+        endTime,
         lateEndTime,
         lateMinutes,
       };
     }
 
-    if (nowTime < cfg.startTime) {
+    if (nowTime < startTime) {
       return {
         allowed: false,
         isLateWindow: false,
-        reason: `Chưa đến giờ điểm danh hôm nay (bắt đầu lúc ${cfg.startTime}). Ban Cán Sự chưa thể điểm danh hộ!`,
-        shortReason: `Chưa đến giờ điểm danh (Mở lúc ${cfg.startTime})`,
-        startTime: cfg.startTime,
-        endTime: cfg.endTime,
+        reason: `Chưa đến giờ điểm danh ${sessionWin.sessionLabel} hôm nay (bắt đầu lúc ${startTime}). Ban Cán Sự chưa thể điểm danh hộ!`,
+        shortReason: `Chưa đến giờ điểm danh (Mở lúc ${startTime})`,
+        startTime,
+        endTime,
         lateEndTime,
         lateMinutes,
       };
@@ -220,10 +229,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return {
         allowed: false,
         isLateWindow: false,
-        reason: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}, ${lateDetail}). Hệ thống đã khóa quyền điểm danh hộ của Ban Cán Sự!`,
+        reason: `Đã hết giờ điểm danh ${sessionWin.sessionLabel} hôm nay (kết thúc lúc ${endTime}, ${lateDetail}). Hệ thống đã khóa quyền điểm danh hộ của Ban Cán Sự!`,
         shortReason: `Đã hết giờ điểm danh (Khóa từ sau ${lateEndTime})`,
-        startTime: cfg.startTime,
-        endTime: cfg.endTime,
+        startTime,
+        endTime,
         lateEndTime,
         lateMinutes,
       };
@@ -231,9 +240,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
     return {
       allowed: true,
-      isLateWindow: lateMinutes > 0 && nowTime > cfg.endTime,
-      startTime: cfg.startTime,
-      endTime: cfg.endTime,
+      isLateWindow: lateMinutes > 0 && nowTime > endTime,
+      startTime,
+      endTime,
       lateEndTime,
       lateMinutes,
     };
@@ -397,8 +406,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
+      const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
       const today = localDateKey();
-      const freshDay = getDayData(selectedLop, today);
+      const activeTodayKey = buildSessionDateKey(today, effectiveMode);
+      const freshDay = getDayData(selectedLop, activeTodayKey);
       const targetStudent = rosterForMonitor.find(s => s.id === selectedProxyStudentId);
       const currentRec = freshDay.records[selectedProxyStudentId];
 
@@ -413,7 +424,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       if (currentRec?.status === 'present' || currentRec?.status === 'late') {
         if (currentRec.checkinSource === 'gps') {
-          setMonitorStatus({ type: 'err', msg: `Học sinh ${targetStudent?.name} đã tự điểm danh GPS có mặt hôm nay!` });
+          setMonitorStatus({ type: 'err', msg: `Học sinh ${targetStudent?.name} đã tự điểm danh GPS có mặt ở buổi học này!` });
           setIsSubmittingMonitor(false);
           return;
         }
@@ -434,13 +445,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
       ) {
         setMonitorStatus({
           type: 'err',
-          msg: `Học sinh ${targetStudent?.name} đã xin phép nghỉ học hôm nay. Chỉ có trạng thái Vắng có phép hoặc Vắng không phép theo duyệt của GVCN, không thể điểm danh có mặt!`,
+          msg: `Học sinh ${targetStudent?.name} đã xin phép nghỉ ở buổi học này. Chỉ có trạng thái Vắng có phép hoặc Vắng không phép theo duyệt của GVCN, không thể điểm danh có mặt!`,
         });
         setIsSubmittingMonitor(false);
         return;
       }
 
-      const dupCheck = checkDuplicatePhotoInClass(selectedLop, today, selectedProxyStudentId, monitorPhotoPreview);
+      const dupCheck = checkDuplicatePhotoInClass(selectedLop, activeTodayKey, selectedProxyStudentId, monitorPhotoPreview);
       if (dupCheck.isDuplicate) {
         setMonitorStatus({
           type: 'err',
@@ -517,7 +528,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       const txRes = await syncAtomicAttendanceUpdate({
         lop: selectedLop,
-        date: today,
+        date: activeTodayKey,
         studentId: selectedProxyStudentId,
         mode: 'monitor_proxy',
         record: proxyRecord,
@@ -558,6 +569,27 @@ export const StudentView: React.FC<StudentViewProps> = ({
     'Chọn lớp và mã số học sinh ở trên để xem khung giờ điểm danh.'
   );
 
+  // Tự động chọn ca Trái buổi / Học thêm nếu ca chính khóa đã kết thúc và hôm nay lớp có lịch học trái buổi
+  useEffect(() => {
+    if (!selectedLop) return;
+    const cfg = getClassConfig(selectedLop);
+    if (!cfg || !cfg.enableExtraShift) {
+      setStudentSessionMode('main');
+      setExcuseSessionMode('main');
+      return;
+    }
+    const today = localDateKey();
+    const nowTime = localTimeKey();
+    const mainWin = getEffectiveSessionConfig(cfg, 'main');
+    if (isExtraShiftScheduledForDate(cfg, today) && nowTime > mainWin.lateEndTime) {
+      setStudentSessionMode('extra');
+      setExcuseSessionMode('extra');
+    } else {
+      setStudentSessionMode('main');
+      setExcuseSessionMode('main');
+    }
+  }, [selectedLop]);
+
   useEffect(() => {
     const list = getLopList();
     setLopList(list);
@@ -578,7 +610,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
     };
-  }, [selectedLop, lockedLop, studentId]);
+  }, [selectedLop, lockedLop, studentId, studentSessionMode]);
 
   // Update window info & auto-match student name
   const updateInfoAndMatchStudent = () => {
@@ -601,22 +633,33 @@ export const StudentView: React.FC<StudentViewProps> = ({
       setWindowInfo(
         'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.' + startNotice
       );
-    } else if (cfg.lat === 0) {
-      const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
-      setWindowInfo(
-        `Khung giờ điểm danh${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
-      );
     } else {
-      const lateMinutes = getEffectiveLateMinutes(cfg);
-      const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
-      const shiftLabel = cfg.shift === 'afternoon' ? ' (Ca chiều)' : cfg.shift === 'morning' ? ' (Ca sáng)' : '';
-      const lateSegment =
-        lateMinutes > 0
-          ? `Điểm danh muộn: ${cfg.endTime} – ${lateEndTime} (+${lateMinutes} phút). Quá ${lateEndTime}`
-          : `Không áp dụng khung đi muộn. Quá ${cfg.endTime}`;
-      setWindowInfo(
-        `Khung giờ điểm danh đúng giờ${shiftLabel}: ${cfg.startTime} – ${cfg.endTime}. ${lateSegment} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
-      );
+      const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
+      const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
+      const today = localDateKey();
+      const subjectToday = effectiveMode === 'extra' ? getExtraShiftSubjectForDate(cfg, today) : '';
+      const modeTitle =
+        effectiveMode === 'extra'
+          ? ` [Trái buổi / Học thêm: ${subjectToday}]`
+          : cfg.shift === 'afternoon'
+          ? ' (Chính khóa - Ca chiều)'
+          : cfg.shift === 'morning'
+          ? ' (Chính khóa - Ca sáng)'
+          : ' (Chính khóa)';
+
+      if (cfg.lat === 0) {
+        setWindowInfo(
+          `Khung giờ điểm danh${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
+        );
+      } else {
+        const lateSegment =
+          sessionWin.lateMinutes > 0
+            ? `Điểm danh muộn: ${sessionWin.endTime} – ${sessionWin.lateEndTime} (+${sessionWin.lateMinutes} phút). Quá ${sessionWin.lateEndTime}`
+            : `Không áp dụng khung đi muộn. Quá ${sessionWin.endTime}`;
+        setWindowInfo(
+          `Khung giờ điểm danh đúng giờ${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. ${lateSegment} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
+        );
+      }
     }
 
     if (studentId.trim()) {
@@ -677,7 +720,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   useEffect(() => {
     updateInfoAndMatchStudent();
-  }, [selectedLop, studentId]);
+  }, [selectedLop, studentId, studentSessionMode]);
 
   useEffect(() => {
     if (!selectedLop) return;
@@ -690,7 +733,12 @@ export const StudentView: React.FC<StudentViewProps> = ({
     const timer = setTimeout(() => {
       syncStudentSelfCheckins(selectedLop, cleanId);
       if (isCurrentStudentMonitor) {
-        syncGetDayData(selectedLop, localDateKey());
+        const cfg = getClassConfig(selectedLop);
+        const today = localDateKey();
+        syncGetDayData(selectedLop, today);
+        if (cfg?.enableExtraShift) {
+          syncGetDayData(selectedLop, buildSessionDateKey(today, 'extra'));
+        }
       }
     }, 350);
     return () => clearTimeout(timer);
@@ -718,10 +766,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
+    const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
+    const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
+    const { startTime, endTime, lateMinutes, lateEndTime } = sessionWin;
+
     const today = localDateKey();
+    const activeTodayKey = buildSessionDateKey(today, effectiveMode);
     const nowTime = localTimeKey();
-    const lateMinutes = getEffectiveLateMinutes(cfg);
-    const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
     const startCfg = getSchoolAttendanceStart();
 
     if (isBeforeSchoolAttendanceStart(today, nowTime, startCfg)) {
@@ -732,10 +783,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    if (nowTime < cfg.startTime) {
+    if (nowTime < startTime) {
       setCheckinStatus({
         type: 'err',
-        msg: `Chưa đến giờ điểm danh — bắt đầu lúc ${cfg.startTime}.`,
+        msg: `Chưa đến giờ điểm danh ${sessionWin.sessionLabel} — bắt đầu lúc ${startTime}.`,
       });
       return;
     }
@@ -743,8 +794,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
     if (nowTime > lateEndTime) {
       const lateDetailMsg =
         lateMinutes > 0
-          ? `Đã quá ${lateMinutes} phút sau giờ kết thúc điểm danh (${cfg.endTime}, hạn cuối điểm danh muộn: ${lateEndTime}).`
-          : `Đã hết giờ điểm danh (${cfg.endTime}, ca này không áp dụng khung đi muộn).`;
+          ? `Đã quá ${lateMinutes} phút sau giờ kết thúc điểm danh ${sessionWin.sessionLabel} (${endTime}, hạn cuối điểm danh muộn: ${lateEndTime}).`
+          : `Đã hết giờ điểm danh ${sessionWin.sessionLabel} (${endTime}, ca này không áp dụng khung đi muộn).`;
       setCheckinStatus({
         type: 'err',
         msg: `${lateDetailMsg} Hệ thống tự động xác nhận Vắng không phép. Học sinh không thể điểm danh tự động được nữa.`,
@@ -752,11 +803,11 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    const day = getDayData(selectedLop, today);
+    const day = getDayData(selectedLop, activeTodayKey);
     if (day.status === 'closed') {
       setCheckinStatus({
         type: 'err',
-        msg: 'Giáo viên đã đóng điểm danh cho hôm nay.',
+        msg: `Giáo viên đã đóng điểm danh cho ${sessionWin.sessionLabel} hôm nay.`,
       });
       return;
     }
@@ -772,7 +823,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     if (day.records[cleanId] && (day.records[cleanId].status === 'present' || day.records[cleanId].status === 'late')) {
       setCheckinStatus({
         type: 'err',
-        msg: 'Bạn đã điểm danh thành công hôm nay rồi.',
+        msg: `Bạn đã điểm danh thành công cho ${sessionWin.sessionLabel} hôm nay rồi.`,
       });
       return;
     }
@@ -786,7 +837,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     ) {
       setCheckinStatus({
         type: 'err',
-        msg: 'Bạn đã xin phép nghỉ học hôm nay. Trạng thái của bạn là Vắng (có phép hoặc không phép) do GVCN duyệt, không thể điểm danh có mặt.',
+        msg: `Bạn đã xin phép nghỉ học ở ${sessionWin.sessionLabel} hôm nay. Trạng thái của bạn là Vắng (có phép hoặc không phép) do GVCN duyệt, không thể điểm danh có mặt.`,
       });
       return;
     }
@@ -853,15 +904,15 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
-      // Device fingerprint detection
+      // Device fingerprint detection (tách riêng theo từng buổi học: chính khóa vs trái buổi)
       const fp = getDeviceFingerprint();
-      const deviceUsageKey = `deviceUsage:${lopSlug(selectedLop)}:${today}`;
+      const deviceUsageKey = `deviceUsage:${lopSlug(selectedLop)}:${activeTodayKey}`;
       const deviceUsage = sGet<Record<string, string>>(deviceUsageKey, {});
 
-      // SEVERE FRAUD PENALTY: 1 device checking in for multiple students
+      // SEVERE FRAUD PENALTY: 1 device checking in for multiple students in the same session
       const prevStudentId = deviceUsage[fp];
       if (prevStudentId && prevStudentId.trim().toLowerCase() !== cleanId.toLowerCase()) {
-        const freshDay = getDayData(selectedLop, today);
+        const freshDay = getDayData(selectedLop, activeTodayKey);
         const penaltyMsg = `Vi phạm nghiêm trọng: Dùng thiết bị vừa điểm danh cho học sinh ${prevStudentId} để điểm danh hộ gian lận`;
 
         const fraudRecord = {
@@ -878,8 +929,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
           lastUpdatedAction: 'Hệ thống tự động KHÓA VẮNG KHÔNG PHÉP (Vi phạm: Trùng thiết bị điểm danh hộ)',
         };
         freshDay.records[cleanId] = fraudRecord;
-        setDayData(selectedLop, today, freshDay);
-        syncSaveSingleStudentRecord(selectedLop, today, cleanId, fraudRecord);
+        setDayData(selectedLop, activeTodayKey, freshDay);
+        syncSaveSingleStudentRecord(selectedLop, activeTodayKey, cleanId, fraudRecord);
         syncAppendClassLog(selectedLop, {
           actorRole: 'student',
           actorName: cleanName || cleanId,
@@ -890,7 +941,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
         setCheckinStatus({
           type: 'err',
-          msg: `CẢNH BÁO VI PHẠM GIAN LẬN: Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay! Theo quy chế răn đe gian lận điểm danh, hệ thống tự động xử phạt VẮNG KHÔNG PHÉP và KHÓA CỨNG hôm nay. Không ai (kể cả GVCN hay BGH) có thể thay đổi trạng thái này!`,
+          msg: `CẢNH BÁO VI PHẠM GIAN LẬN: Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} ở buổi học này! Theo quy chế răn đe gian lận điểm danh, hệ thống tự động xử phạt VẮNG KHÔNG PHÉP và KHÓA CỨNG. Không ai (kể cả GVCN hay BGH) có thể thay đổi trạng thái này!`,
         });
         setIsCheckingIn(false);
         return;
@@ -932,13 +983,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
       }
 
       const freshNowTime = localTimeKey();
-      const isLate = freshNowTime > cfg.endTime;
+      const isLate = freshNowTime > endTime;
       const attStatus: AttendanceStatus = isLate ? 'late' : 'present';
       const checkinTs = Date.now();
 
       const txRes = await syncAtomicAttendanceUpdate({
         lop: selectedLop,
-        date: today,
+        date: activeTodayKey,
         studentId: cleanId,
         mode: 'student_gps',
         record: {
@@ -979,8 +1030,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
           type: 'flag',
           msg:
             (isLate
-              ? `Đã ghi nhận ĐI MUỘN (quá giờ ${cfg.endTime}), cần giáo viên xác minh: ${flagReason}`
-              : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ, cần giáo viên xác minh: ${flagReason}`) +
+              ? `Đã ghi nhận ĐI MUỘN (${sessionWin.sessionLabel}, quá giờ ${endTime}), cần giáo viên xác minh: ${flagReason}`
+              : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ (${sessionWin.sessionLabel}), cần giáo viên xác minh: ${flagReason}`) +
             indoorCompensationNote +
             supersedeNote,
         });
@@ -989,8 +1040,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
           type: 'ok',
           msg:
             (isLate
-              ? `Điểm danh thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${cfg.endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`
-              : `Điểm danh CÓ MẶT ĐÚNG GIỜ thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`) +
+              ? `Điểm danh ${sessionWin.sessionLabel} thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`
+              : `Điểm danh CÓ MẶT ĐÚNG GIỜ (${sessionWin.sessionLabel}) thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`) +
             supersedeNote,
         });
       }
@@ -1030,6 +1081,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     const today = localDateKey();
     const nowTime = localTimeKey();
     const cfg = getClassConfig(selectedLop);
+    const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
+    const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
+    const targetExcuseDateKey = buildSessionDateKey(excuseDate, effectiveExcuseMode);
     const startCfg = getSchoolAttendanceStart();
 
     if (startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate) {
@@ -1048,15 +1102,20 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    if (excuseDate === today && !isBeforeSchoolAttendanceStart(today, nowTime, startCfg) && cfg?.endTime && nowTime > cfg.endTime) {
+    if (
+      excuseDate === today &&
+      !isBeforeSchoolAttendanceStart(today, nowTime, startCfg) &&
+      excuseWin.endTime &&
+      nowTime > excuseWin.endTime
+    ) {
       setExcuseStatus({
         type: 'err',
-        msg: `Đã hết khung giờ điểm danh hôm nay (kết thúc lúc ${cfg.endTime}). Hệ thống đã tự động chuyển trạng thái sang Vắng không phép. Học sinh không thể tự gửi đơn hoặc nợ đơn sau giờ điểm danh để tránh ngụy tạo chuyển từ Vắng không phép sang Có phép.`,
+        msg: `Đã hết khung giờ điểm danh ${excuseWin.sessionLabel} hôm nay (kết thúc lúc ${excuseWin.endTime}). Hệ thống đã tự động chuyển trạng thái sang Vắng không phép. Học sinh không thể tự gửi đơn hoặc nợ đơn sau giờ điểm danh để tránh ngụy tạo chuyển từ Vắng không phép sang Có phép.`,
       });
       return;
     }
 
-    const day = getDayData(selectedLop, excuseDate);
+    const day = getDayData(selectedLop, targetExcuseDateKey);
     if (day.records[cleanId]?.isLockedAbsent) {
       setExcuseStatus({
         type: 'err',
@@ -1068,7 +1127,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     if (day.records[cleanId] && day.records[cleanId].status === 'present') {
       setExcuseStatus({
         type: 'err',
-        msg: 'Bạn đã có mặt vào ngày này, không cần gửi đơn xin phép.',
+        msg: `Bạn đã có mặt vào ${fmtDateVN(targetExcuseDateKey)}, không cần gửi đơn xin phép.`,
       });
       return;
     }
@@ -1086,7 +1145,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         photoDataUrl = excusePhotoPreview || (await fileToCompressedDataURL(excusePhotoFile, 'excuse'));
         photoCaptureTime = await getSafePhotoCaptureTime(excusePhotoFile);
 
-        const dupCheck = checkDuplicatePhotoInClass(selectedLop, excuseDate, cleanId, photoDataUrl);
+        const dupCheck = checkDuplicatePhotoInClass(selectedLop, targetExcuseDateKey, cleanId, photoDataUrl);
         if (dupCheck.isDuplicate) {
           setExcuseStatus({
             type: 'err',
@@ -1099,7 +1158,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       const maxDays = getMaxLateDays();
       const supplementDeadline = calculateSupplementDeadline(excuseDate, maxDays);
-      const freshDay = getDayData(selectedLop, excuseDate);
+      const freshDay = getDayData(selectedLop, targetExcuseDateKey);
       const excuseRecord = {
         name: cleanName || cleanId,
         status: 'excused_pending' as AttendanceStatus,
@@ -1115,14 +1174,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
           : `Học sinh gửi đơn kèm ảnh minh chứng`,
       };
       freshDay.records[cleanId] = excuseRecord;
-      setDayData(selectedLop, excuseDate, freshDay);
-      await syncSaveSingleStudentRecord(selectedLop, excuseDate, cleanId, excuseRecord);
+      setDayData(selectedLop, targetExcuseDateKey, freshDay);
+      await syncSaveSingleStudentRecord(selectedLop, targetExcuseDateKey, cleanId, excuseRecord);
 
       setExcuseStatus({
         type: 'ok',
         msg: excuseDebtType === 'owing_paper'
-          ? `Đã gửi đơn xin nghỉ theo diện [NỢ ĐƠN] thành công cho ngày ${fmtDateVN(excuseDate)}. Hạn chót bổ sung ảnh đơn theo quy định BGH: ${supplementDeadline}. Bạn có thể bổ sung ảnh sau ở mục Lịch sử đơn.`
-          : 'Đã gửi đơn xin phép nghỉ thành công kèm ảnh minh chứng. Vui lòng chờ giáo viên xem và duyệt.',
+          ? `Đã gửi đơn xin nghỉ theo diện [NỢ ĐƠN] thành công cho ngày ${fmtDateVN(targetExcuseDateKey)}. Hạn chót bổ sung ảnh đơn theo quy định BGH: ${supplementDeadline}. Bạn có thể bổ sung ảnh sau ở mục Lịch sử đơn.`
+          : `Đã gửi đơn xin phép nghỉ (${fmtDateVN(targetExcuseDateKey)}) thành công kèm ảnh minh chứng. Vui lòng chờ giáo viên xem và duyệt.`,
       });
       setExcuseReason('');
       setExcusePhotoFile(null);
@@ -1231,7 +1290,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     const file = e.target.files?.[0];
     if (!file || !selectedLop || !studentId.trim()) return;
     const cleanId = studentId.trim();
-    const today = localDateKey();
+    const cfg = getClassConfig(selectedLop);
+    const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+    const activeTodayKey = buildSessionDateKey(localDateKey(), effectiveMode);
 
     try {
       setCheckinStatus({ type: 'wait', msg: 'Đang xử lý và trích xuất EXIF ảnh đơn bổ sung...' });
@@ -1239,7 +1300,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       const compressedDataUrl = await fileToCompressedDataURL(file, 'excuse');
 
-      const dupCheck = checkDuplicatePhotoInClass(selectedLop, today, cleanId, compressedDataUrl);
+      const dupCheck = checkDuplicatePhotoInClass(selectedLop, activeTodayKey, cleanId, compressedDataUrl);
       if (dupCheck.isDuplicate) {
         setCheckinStatus({
           type: 'err',
@@ -1248,7 +1309,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
-      const freshDay = getDayData(selectedLop, today);
+      const freshDay = getDayData(selectedLop, activeTodayKey);
       const rec = freshDay.records[cleanId];
       if (!rec) return;
       if (rec.isLockedAbsent) {
@@ -1266,8 +1327,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
       rec.lastUpdatedByTeacherAt = Date.now();
       rec.lastUpdatedAction = 'Học sinh đã tự tải ảnh bổ sung đơn xin nghỉ (Hoàn tất nợ đơn)';
 
-      setDayData(selectedLop, today, freshDay);
-      await syncSaveSingleStudentRecord(selectedLop, today, cleanId, rec);
+      setDayData(selectedLop, activeTodayKey, freshDay);
+      await syncSaveSingleStudentRecord(selectedLop, activeTodayKey, cleanId, rec);
       syncAppendClassLog(selectedLop, {
         actorRole: 'student',
         actorName: rec.name,
@@ -1372,10 +1433,71 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       {/* Card 2: Điểm danh hôm nay */}
       <div className="bg-[#FBFAF5] border-[1.5px] border-[#D7DCCB] rounded-2xl p-5 sm:p-6 shadow-xs">
-        <h2 className="text-base font-bold text-[#1B241F] mb-1 flex items-center gap-2">
+        <h2 className="text-base font-bold text-[#1B241F] mb-2 flex items-center gap-2">
           <Navigation className="w-4 h-4 text-[#3E7C6B]" />
           Điểm danh hôm nay
         </h2>
+
+        {/* Bộ chọn buổi học (Chính khóa vs Trái buổi / Học thêm) nếu lớp có bật điểm danh trái buổi */}
+        {(() => {
+          const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+          if (!cfg?.enableExtraShift) return null;
+          const todayK = localDateKey();
+          const hasExtraScheduledToday = isExtraShiftScheduledForDate(cfg, todayK);
+          const extraSubjectToday = getExtraShiftSubjectForDate(cfg, todayK);
+          const mainWin = getEffectiveSessionConfig(cfg, 'main');
+          const extraWin = getEffectiveSessionConfig(cfg, 'extra');
+
+          return (
+            <div className="mb-3.5 p-3 rounded-xl bg-[#EEF1E7] border border-[#3E7C6B]/30 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-xs font-extrabold text-[#1B241F] uppercase tracking-wider">
+                  Chọn buổi điểm danh hôm nay ({getWeekdayLabel(todayK)}):
+                </span>
+                {hasExtraScheduledToday ? (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 border border-indigo-300">
+                    📚 Có lịch học trái buổi: {extraSubjectToday}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white/80 text-[#5B6A61] border border-[#D7DCCB]">
+                    Hôm nay không có lịch trái buổi cố định
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStudentSessionMode('main')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer border ${
+                    studentSessionMode === 'main'
+                      ? 'bg-[#1F3B32] text-[#F4F0E4] border-[#1F3B32] shadow-xs'
+                      : 'bg-white text-[#5B6A61] border-[#D7DCCB] hover:text-[#1B241F]'
+                  }`}
+                >
+                  <span>☀️ Buổi học chính khóa</span>
+                  <span className="text-[10px] font-mono opacity-85">
+                    {mainWin.startTime} – {mainWin.endTime}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudentSessionMode('extra')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer border ${
+                    studentSessionMode === 'extra'
+                      ? 'bg-indigo-800 text-white border-indigo-900 shadow-xs'
+                      : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-50'
+                  }`}
+                >
+                  <span>📚 Trái buổi / Học thêm ({extraSubjectToday})</span>
+                  <span className="text-[10px] font-mono opacity-85">
+                    {extraWin.startTime} – {extraWin.endTime}
+                  </span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         <div
           id="studentWindowInfo"
           className="text-xs sm:text-sm text-[#5B6A61] mb-4 leading-relaxed"
@@ -1386,7 +1508,11 @@ export const StudentView: React.FC<StudentViewProps> = ({
         {/* Kiểm tra các trạng thái đặc biệt: Khóa Vắng KP gian lận / Đã có đơn phép / BCS điểm danh hộ / Nợ đơn */}
         {(() => {
           const todayK = localDateKey();
-          const todayD = selectedLop && studentId.trim() ? getDayData(selectedLop, todayK) : null;
+          const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+          const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+          const activeTodayKey = buildSessionDateKey(todayK, effectiveMode);
+          const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
+          const todayD = selectedLop && studentId.trim() ? getDayData(selectedLop, activeTodayKey) : null;
           const todayR = todayD && studentId.trim() ? todayD.records[studentId.trim()] : null;
 
           // TH0: KỶ LUẬT KHÓA CỨNG VẮNG KHÔNG PHÉP DO DÙNG CHUNG THIẾT BỊ ĐIỂM DANH HỘ
@@ -1400,7 +1526,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                 <p className="text-xs text-red-900 leading-relaxed font-semibold">
                   Hệ thống phát hiện thiết bị này đã được sử dụng để điểm danh cho học sinh khác hôm nay.
                   <br />
-                  Theo quy chế răn đe gian lận điểm danh: <b>Bạn bị mặc định VẮNG KHÔNG PHÉP hôm nay</b>.
+                  Theo quy chế răn đe gian lận điểm danh: <b>Bạn bị mặc định VẮNG KHÔNG PHÉP ở buổi này</b>.
                 </p>
                 <div className="p-3 bg-red-50 border border-red-300 rounded-lg text-left text-[11px] text-red-900 space-y-1.5">
                   <div><b>• Lý do kỷ luật:</b> {todayR.lockedPenaltyReason || 'Dùng chung thiết bị điểm danh nhiều học sinh (Gian lận điểm danh hộ)'}</div>
@@ -1425,7 +1551,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                 <div className="flex items-center justify-center gap-2 text-emerald-950 font-extrabold text-sm">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                   <span>
-                    ✓ {isLateProxy ? 'Đi muộn' : 'Có mặt'} (Ban Cán Sự điểm danh hộ)
+                    ✓ {isLateProxy ? 'Đi muộn' : 'Có mặt'} (Ban Cán Sự điểm danh hộ • {sessionWin.sessionLabel})
                   </span>
                 </div>
                 <p className="text-xs text-emerald-900 leading-relaxed font-medium">
@@ -1455,7 +1581,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
               <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-xl space-y-2.5 text-center">
                 <div className="flex items-center justify-center gap-2 text-amber-900 font-extrabold text-sm">
                   <FileText className="w-4 h-4 text-amber-700" />
-                  <span>Bạn đang trong diện Vắng có phép (NỢ ĐƠN)</span>
+                  <span>Bạn đang trong diện Vắng có phép (NỢ ĐƠN • {sessionWin.sessionLabel})</span>
                 </div>
                 <p className="text-xs text-amber-800 leading-relaxed font-medium">
                   Hạn chót bổ sung ảnh đơn theo quy định của BGH: <b>{todayR.debtSupplementDeadline || calculateSupplementDeadline(todayK, getMaxLateDays())}</b>.
@@ -1493,10 +1619,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
               <div className="p-4 bg-[#F5E6D0]/80 border border-[#C98A3B]/40 rounded-xl space-y-1.5 text-center">
                 <div className="flex items-center justify-center gap-2 text-[#7A521E] font-extrabold text-sm">
                   <FileText className="w-4 h-4 text-[#7A521E]" />
-                  <span>Bạn đã xin phép nghỉ học hôm nay</span>
+                  <span>Bạn đã xin phép nghỉ học ở {sessionWin.sessionLabel} hôm nay</span>
                 </div>
                 <p className="text-xs text-[#5B6A61] leading-relaxed">
-                  Hệ thống không mở nút điểm danh có mặt cho bạn nữa. Trạng thái hôm nay được quản lý giữa <b>Vắng có phép</b> hoặc <b>Vắng không phép</b> theo phê duyệt của GVCN.
+                  Hệ thống không mở nút điểm danh có mặt cho bạn ở buổi này nữa. Trạng thái hôm nay được quản lý giữa <b>Vắng có phép</b> hoặc <b>Vắng không phép</b> theo phê duyệt của GVCN.
                 </p>
               </div>
             );
@@ -1520,10 +1646,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
           }
 
           // TH4: Đã qua giờ điểm danh hôm nay mà chưa điểm danh và chưa có đơn xin phép
-          const cfg = selectedLop ? getClassConfig(selectedLop) : null;
-          if (cfg?.endTime) {
-            const lateMinutes = getEffectiveLateMinutes(cfg);
-            const lateEndTime = addMinutesToTime(cfg.endTime, lateMinutes);
+          if (cfg && sessionWin.endTime) {
+            const { endTime, lateMinutes, lateEndTime } = sessionWin;
             if (nowK > lateEndTime && (!todayR || todayR.status === 'none' || todayR.status === 'absent')) {
               return (
                 <div className="p-4 bg-red-50 border-2 border-red-300 rounded-xl space-y-1.5 text-center">
@@ -1531,18 +1655,18 @@ export const StudentView: React.FC<StudentViewProps> = ({
                     <XCircle className="w-4 h-4 text-red-600" />
                     <span>
                       {lateMinutes > 0
-                        ? `Vắng không phép (Tự động xác nhận do quá ${lateMinutes} phút sau khi kết thúc điểm danh)`
-                        : 'Vắng không phép (Tự động xác nhận do đã hết giờ điểm danh)'}
+                        ? `Vắng không phép — ${sessionWin.sessionLabel} (Tự động xác nhận do quá ${lateMinutes} phút sau khi kết thúc điểm danh)`
+                        : `Vắng không phép — ${sessionWin.sessionLabel} (Tự động xác nhận do đã hết giờ điểm danh)`}
                     </span>
                   </div>
                   <p className="text-xs text-red-800 leading-relaxed font-medium">
                     {lateMinutes > 0 ? (
                       <>
-                        Khung giờ điểm danh đúng giờ kết thúc lúc <b>{cfg.endTime}</b> và khung đi muộn kết thúc lúc <b>{lateEndTime}</b> (+{lateMinutes} phút).
+                        Khung giờ điểm danh đúng giờ ({sessionWin.sessionLabel}) kết thúc lúc <b>{endTime}</b> và khung đi muộn kết thúc lúc <b>{lateEndTime}</b> (+{lateMinutes} phút).
                       </>
                     ) : (
                       <>
-                        Khung giờ điểm danh kết thúc lúc <b>{cfg.endTime}</b> (ca này không áp dụng khung đi muộn).
+                        Khung giờ điểm danh ({sessionWin.sessionLabel}) kết thúc lúc <b>{endTime}</b> (ca này không áp dụng khung đi muộn).
                       </>
                     )}{' '}
                     Hệ thống đã tự động ghi nhận trạng thái <b>Vắng không phép</b>. Học sinh không thể tự điểm danh hay gửi đơn nữa, nhưng GVCN có thể trực tiếp điều chỉnh sang Vắng có phép / Nợ đơn nếu có lý do chính đáng.
@@ -1558,12 +1682,20 @@ export const StudentView: React.FC<StudentViewProps> = ({
               type="button"
               disabled={isCheckingIn}
               onClick={handleCheckin}
-              className="w-full inline-flex items-center justify-center gap-2 bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E] py-3 px-6 rounded-xl font-bold text-sm sm:text-base shadow-sm transition-all duration-150 cursor-pointer disabled:opacity-50"
+              className={`w-full inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm sm:text-base shadow-sm transition-all duration-150 cursor-pointer disabled:opacity-50 ${
+                effectiveMode === 'extra'
+                  ? 'bg-indigo-800 text-white hover:bg-indigo-900'
+                  : 'bg-[#1F3B32] text-[#F4F0E4] hover:bg-[#274A3E]'
+              }`}
             >
               <MapPin
                 className={`w-5 h-5 ${isCheckingIn ? 'animate-bounce' : ''}`}
               />
-              {isCheckingIn ? 'Đang kiểm tra vị trí GPS...' : 'Điểm danh ngay'}
+              {isCheckingIn
+                ? 'Đang kiểm tra vị trí GPS...'
+                : effectiveMode === 'extra'
+                ? `Điểm danh Trái buổi / Học thêm ngay (${getExtraShiftSubjectForDate(cfg, todayK)})`
+                : 'Điểm danh ngay (Buổi chính khóa)'}
             </button>
           );
         })()}
@@ -1676,6 +1808,43 @@ export const StudentView: React.FC<StudentViewProps> = ({
         )}
 
         <div className="space-y-3.5">
+          {/* Nếu lớp có bật điểm danh Trái buổi, cho phép chọn buổi xin nghỉ */}
+          {(() => {
+            const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            if (!cfg?.enableExtraShift) return null;
+            return (
+              <div>
+                <label className="block text-xs font-bold text-[#1B241F] uppercase tracking-wider mb-1.5">
+                  Buổi học xin nghỉ:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 bg-[#EEF1EC] rounded-xl border border-[#D7DCCB]">
+                  <button
+                    type="button"
+                    onClick={() => setExcuseSessionMode('main')}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      excuseSessionMode === 'main'
+                        ? 'bg-[#1F3B32] text-white shadow-xs'
+                        : 'text-[#5B6A61] hover:text-[#1B241F]'
+                    }`}
+                  >
+                    <span>☀️ Buổi học chính khóa</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExcuseSessionMode('extra')}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      excuseSessionMode === 'extra'
+                        ? 'bg-indigo-800 text-white shadow-xs'
+                        : 'text-[#5B6A61] hover:text-[#1B241F]'
+                    }`}
+                  >
+                    <span>📚 Buổi trái buổi / Học thêm</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Lựa chọn diện Có đơn vs Nợ đơn */}
           <div>
             <label className="block text-xs font-bold text-[#1B241F] uppercase tracking-wider mb-1.5">
@@ -1747,6 +1916,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
             const todayK = localDateKey();
             const nowK = localTimeKey();
             const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
+            const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
             const startCfg = getSchoolAttendanceStart();
             const isBeforeSchoolStartDate = Boolean(
               startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate
@@ -1756,8 +1927,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
               (excuseDate < todayK ||
                 (excuseDate === todayK &&
                   !isBeforeSchoolAttendanceStart(todayK, nowK, startCfg) &&
-                  cfg?.endTime &&
-                  nowK > cfg.endTime));
+                  excuseWin.endTime &&
+                  nowK > excuseWin.endTime));
 
             if (isBeforeSchoolStartDate) {
               return (
@@ -1778,7 +1949,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                 <div className="p-3.5 bg-red-50 border-2 border-red-300 rounded-xl space-y-1 text-xs text-red-900">
                   <div className="font-extrabold flex items-center gap-1.5 text-red-800">
                     <XCircle className="w-4 h-4 shrink-0 text-red-600" />
-                    <span>Khung giờ điểm danh cho ngày {fmtDateVN(excuseDate)} đã kết thúc ({excuseDate === todayK ? `lúc ${cfg?.endTime}` : 'ngày đã qua'}).</span>
+                    <span>Khung giờ điểm danh ({excuseWin.sessionLabel}) cho ngày {fmtDateVN(excuseDate)} đã kết thúc ({excuseDate === todayK ? `lúc ${excuseWin.endTime}` : 'ngày đã qua'}).</span>
                   </div>
                   <p className="text-[11px] text-red-800 leading-relaxed">
                     Hệ thống đã tự động chuyển trạng thái sang <b>Vắng không phép</b>. Học sinh không thể tự gửi đơn hoặc nợ đơn sau khung giờ này nhằm chống ngụy tạo chuyển từ Vắng không phép sang Có phép.
@@ -1871,6 +2042,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
             const todayK = localDateKey();
             const nowK = localTimeKey();
             const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
+            const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
             const startCfg = getSchoolAttendanceStart();
             const isBeforeSchoolStartDate = Boolean(
               startCfg.enabled && startCfg.startDate && excuseDate < startCfg.startDate
@@ -1880,8 +2053,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
               (excuseDate < todayK ||
                 (excuseDate === todayK &&
                   !isBeforeSchoolAttendanceStart(todayK, nowK, startCfg) &&
-                  cfg?.endTime &&
-                  nowK > cfg.endTime));
+                  excuseWin.endTime &&
+                  nowK > excuseWin.endTime));
 
             return (
               <button
@@ -1930,6 +2103,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
       {isCurrentStudentMonitor && selectedLop && studentId.trim() && (() => {
         const monitorWindow = checkMonitorAttendanceWindow(selectedLop, liveNowTime);
         const isMonitorLocked = !monitorWindow.allowed;
+        const cfg = getClassConfig(selectedLop);
+        const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+        const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
 
         return (
         <div className={`bg-[#FBFAF5] border-[2px] rounded-2xl p-5 sm:p-6 shadow-md space-y-4 ${
@@ -1943,7 +2119,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-[#1B241F]">
-                Cổng Điểm Danh Ban Cán Sự (1 Ảnh minh chứng = 1 Học sinh)
+                Cổng Điểm Danh Ban Cán Sự (1 Ảnh minh chứng = 1 Học sinh) — {sessionWin.sessionLabel}
               </h3>
               <p className="text-[11px] text-[#5B6A61]">
                 Quy định hệ thống: Mỗi lượt điểm danh hộ yêu cầu 1 ảnh minh chứng thực tế riêng cho 1 học sinh và chỉ thực hiện trong khung giờ mở điểm danh.
@@ -1956,7 +2132,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
               <Lock className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="font-extrabold text-red-950">
-                  Cổng điểm danh hộ của Ban Cán Sự đang KHÓA
+                  Cổng điểm danh hộ của Ban Cán Sự đang KHÓA ({sessionWin.sessionLabel})
                 </div>
                 <p className="leading-relaxed font-medium">{monitorWindow.reason}</p>
               </div>
@@ -1974,7 +2150,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
             {/* Bước 1: Chọn 1 học sinh */}
             <div>
               <label className="block text-xs font-bold text-[#1B241F] mb-1.5 uppercase tracking-wider">
-                1. Chọn 1 học sinh cần điểm danh hộ trong lớp:
+                1. Chọn 1 học sinh cần điểm danh hộ trong lớp ({sessionWin.sessionLabel}):
               </label>
               <select
                 value={selectedProxyStudentId}
@@ -1984,7 +2160,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
               >
                 <option value="">-- Bấm vào đây để chọn 1 học sinh --</option>
                 {rosterForMonitor.map((s) => {
-                  const todayKey = localDateKey();
+                  const todayKey = buildSessionDateKey(localDateKey(), effectiveMode);
                   const freshDay = getDayData(selectedLop, todayKey);
                   const rec = freshDay?.records?.[s.id];
                   const isGps = rec?.status === 'present' && rec?.checkinSource === 'gps';

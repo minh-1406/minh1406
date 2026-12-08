@@ -63,6 +63,8 @@ import {
   addMinutesToTime,
   checkAndApplyDebtExpiration,
   setPeriodReportConfirmation,
+  isExtraSessionDateKey,
+  getEffectiveSessionConfig,
 } from './storage';
 
 const READ_SYNC_TTL_MS = 20_000;
@@ -531,10 +533,11 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
     async () => {
       try {
         const cols = getSchoolCollections(schoolId);
-        const [rosterDoc, configDoc, dayDoc] = await Promise.all([
+        const [rosterDoc, configDoc, dayDoc, extraDayDoc] = await Promise.all([
           getDoc(doc(cols.rostersCol, slug)),
           getDoc(doc(cols.configsCol, slug)),
           getDoc(doc(cols.daysCol, `${slug}_${today}`)),
+          getDoc(doc(cols.daysCol, `${slug}_${today}_extra`)),
         ]);
 
         if (rosterDoc.exists() && rosterDoc.data().students) {
@@ -557,6 +560,21 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
             dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
           };
           sSet(`day:${slug}:${today}`, dayData);
+        }
+        if (extraDayDoc.exists()) {
+          const data = extraDayDoc.data();
+          const existingLocal = sGet<DayData | null>(`day:${slug}:${today}_extra`, null);
+          const extraDayData: DayData = {
+            status: data.status || 'open',
+            closedAt: data.closedAt || undefined,
+            records: {
+              ...(existingLocal?.records || {}),
+              ...(data.records || {}),
+            },
+            deletedAt: data.deletedAt || undefined,
+            dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
+          };
+          sSet(`day:${slug}:${today}_extra`, extraDayData);
         }
       } catch (e) {
         logFirestoreIssue('Error syncing student class data', e);
@@ -1268,33 +1286,43 @@ export async function syncAtomicAttendanceUpdate(params: {
     const remoteCfgData = configSnap.exists() ? configSnap.data() : null;
     const remoteCfg = remoteCfgData?.config ? (remoteCfgData.config as ClassConfig) : null;
     const effectiveCfg = remoteCfg || getClassConfig(cleanLop);
+    const sessionMode = isExtraSessionDateKey(params.date) ? 'extra' : 'main';
 
-    if (effectiveCfg && effectiveCfg.startTime && effectiveCfg.endTime) {
-      const lateMinutes = getEffectiveLateMinutes(effectiveCfg, effectiveShiftSchedules);
-      const lateEndTime = addMinutesToTime(effectiveCfg.endTime, lateMinutes);
-      if (nowTime < effectiveCfg.startTime) {
-        return {
-          ok: false,
-          reasonCode: 'not_started',
-          message:
-            params.mode === 'monitor_proxy'
-              ? `Chưa đến giờ điểm danh (bắt đầu lúc ${effectiveCfg.startTime}). Ban Cán Sự chưa thể điểm danh hộ!`
-              : `Chưa đến giờ điểm danh — bắt đầu lúc ${effectiveCfg.startTime}.`,
-        };
-      }
-      if (nowTime > lateEndTime) {
-        const lateDetail =
-          lateMinutes > 0
-            ? `đi muộn +${lateMinutes} phút đến ${lateEndTime}`
-            : 'không áp dụng khung đi muộn';
-        return {
-          ok: false,
-          reasonCode: 'expired',
-          message:
-            params.mode === 'monitor_proxy'
-              ? `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${effectiveCfg.endTime}, ${lateDetail}). Ban Cán Sự không thể tiếp tục điểm danh hộ nữa!`
-              : `Đã quá giờ điểm danh (${effectiveCfg.endTime}, ${lateDetail}). Không thể điểm danh được nữa.`,
-        };
+    if (sessionMode === 'extra' && effectiveCfg && !effectiveCfg.enableExtraShift) {
+      return {
+        ok: false,
+        reasonCode: 'not_started',
+        message: 'Lớp này chưa được GVCN bật điểm danh trái buổi (học thêm / phụ đạo).',
+      };
+    }
+
+    if (effectiveCfg) {
+      const sessionWin = getEffectiveSessionConfig(effectiveCfg, sessionMode, effectiveShiftSchedules);
+      if (sessionWin.startTime && sessionWin.endTime) {
+        if (nowTime < sessionWin.startTime) {
+          return {
+            ok: false,
+            reasonCode: 'not_started',
+            message:
+              params.mode === 'monitor_proxy'
+                ? `Chưa đến giờ điểm danh ${sessionMode === 'extra' ? 'trái buổi ' : ''}(bắt đầu lúc ${sessionWin.startTime}). Ban Cán Sự chưa thể điểm danh hộ!`
+                : `Chưa đến giờ điểm danh ${sessionMode === 'extra' ? 'trái buổi ' : ''}— bắt đầu lúc ${sessionWin.startTime}.`,
+          };
+        }
+        if (nowTime > sessionWin.lateEndTime) {
+          const lateDetail =
+            sessionWin.lateMinutes > 0
+              ? `đi muộn +${sessionWin.lateMinutes} phút đến ${sessionWin.lateEndTime}`
+              : 'không áp dụng khung đi muộn';
+          return {
+            ok: false,
+            reasonCode: 'expired',
+            message:
+              params.mode === 'monitor_proxy'
+                ? `Đã hết giờ điểm danh ${sessionMode === 'extra' ? 'trái buổi ' : ''}hôm nay (kết thúc lúc ${sessionWin.endTime}, ${lateDetail}). Ban Cán Sự không thể tiếp tục điểm danh hộ nữa!`
+                : `Đã quá giờ điểm danh ${sessionMode === 'extra' ? 'trái buổi ' : ''}(${sessionWin.endTime}, ${lateDetail}). Không thể điểm danh được nữa.`,
+          };
+        }
       }
     }
 
@@ -1385,27 +1413,29 @@ export async function syncAtomicAttendanceUpdate(params: {
       };
     }
     const localCfg = getClassConfig(cleanLop);
-    if (localCfg && localCfg.startTime && localCfg.endTime) {
+    const localSessionMode = isExtraSessionDateKey(params.date) ? 'extra' : 'main';
+    if (localCfg) {
+      const sessionWin = getEffectiveSessionConfig(localCfg, localSessionMode);
       const nowTime = localTimeKey();
-      const lateMinutes = getEffectiveLateMinutes(localCfg);
-      const lateEndTime = addMinutesToTime(localCfg.endTime, lateMinutes);
-      if (nowTime < localCfg.startTime) {
-        return {
-          ok: false,
-          reasonCode: 'not_started',
-          message: `Chưa đến giờ điểm danh (bắt đầu lúc ${localCfg.startTime}).`,
-        };
-      }
-      if (nowTime > lateEndTime) {
-        const lateDetail =
-          lateMinutes > 0
-            ? `đi muộn +${lateMinutes} phút đến ${lateEndTime}`
-            : 'không áp dụng khung đi muộn';
-        return {
-          ok: false,
-          reasonCode: 'expired',
-          message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${localCfg.endTime}, ${lateDetail}). Không thể điểm danh được nữa!`,
-        };
+      if (sessionWin.startTime && sessionWin.endTime) {
+        if (nowTime < sessionWin.startTime) {
+          return {
+            ok: false,
+            reasonCode: 'not_started',
+            message: `Chưa đến giờ điểm danh (bắt đầu lúc ${sessionWin.startTime}).`,
+          };
+        }
+        if (nowTime > sessionWin.lateEndTime) {
+          const lateDetail =
+            sessionWin.lateMinutes > 0
+              ? `đi muộn +${sessionWin.lateMinutes} phút đến ${sessionWin.lateEndTime}`
+              : 'không áp dụng khung đi muộn';
+          return {
+            ok: false,
+            reasonCode: 'expired',
+            message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${sessionWin.endTime}, ${lateDetail}). Không thể điểm danh được nữa!`,
+          };
+        }
       }
     }
     const localDay = sGet<DayData>(key, { status: 'open', records: {} });

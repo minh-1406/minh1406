@@ -53,12 +53,55 @@ export function fmtTime(ts: number | undefined): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export const EXTRA_SESSION_SUFFIX = '_extra';
+
+export function isExtraSessionDateKey(dateKey: string | undefined | null): boolean {
+  return Boolean(dateKey && String(dateKey).trim().endsWith(EXTRA_SESSION_SUFFIX));
+}
+
+export function extractBaseDateKey(dateKey: string | undefined | null): string {
+  if (!dateKey) return '';
+  return String(dateKey).trim().replace(/_extra$/, '');
+}
+
+export function buildSessionDateKey(baseDateKey: string, sessionMode: 'main' | 'extra'): string {
+  const base = extractBaseDateKey(baseDateKey);
+  if (!base) return '';
+  return sessionMode === 'extra' ? `${base}${EXTRA_SESSION_SUFFIX}` : base;
+}
+
+export const WEEKDAY_OPTIONS: { day: number; shortLabel: string; fullLabel: string }[] = [
+  { day: 1, shortLabel: 'T2', fullLabel: 'Thứ 2' },
+  { day: 2, shortLabel: 'T3', fullLabel: 'Thứ 3' },
+  { day: 3, shortLabel: 'T4', fullLabel: 'Thứ 4' },
+  { day: 4, shortLabel: 'T5', fullLabel: 'Thứ 5' },
+  { day: 5, shortLabel: 'T6', fullLabel: 'Thứ 6' },
+  { day: 6, shortLabel: 'T7', fullLabel: 'Thứ 7' },
+  { day: 0, shortLabel: 'CN', fullLabel: 'Chủ nhật' },
+];
+
+export function getDayOfWeekFromDateKey(dateKey: string): number | null {
+  const base = extractBaseDateKey(dateKey);
+  const parts = base.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  return isNaN(d.getTime()) ? null : d.getDay();
+}
+
+export function getWeekdayLabel(dateKey: string): string {
+  const dow = getDayOfWeekFromDateKey(dateKey);
+  if (dow === null) return '';
+  return WEEKDAY_OPTIONS.find((w) => w.day === dow)?.fullLabel || '';
+}
+
 export function fmtDateVN(dateKey: string): string {
   if (!dateKey) return '';
-  const parts = dateKey.split('-');
+  const isExtra = isExtraSessionDateKey(dateKey);
+  const base = extractBaseDateKey(dateKey);
+  const parts = base.split('-');
   if (parts.length !== 3) return dateKey;
   const [y, m, d] = parts;
-  return `${d}/${m}/${y}`;
+  return isExtra ? `${d}/${m}/${y} (Trái buổi)` : `${d}/${m}/${y}`;
 }
 
 /**
@@ -957,6 +1000,95 @@ export function getEffectiveLateMinutes(
   return normalizeLateMinutes(schedules[inferredShift]?.lateMinutes, DEFAULT_LATE_GRACE_MINUTES);
 }
 
+export function isExtraShiftScheduledForDate(
+  cfg: ClassConfig | null | undefined,
+  dateKey: string
+): boolean {
+  if (!cfg?.enableExtraShift) return false;
+  const dow = getDayOfWeekFromDateKey(dateKey);
+  if (dow === null) return false;
+  const days = Array.isArray(cfg.extraShiftDays) ? cfg.extraShiftDays : [1, 2, 3, 4, 5, 6];
+  return days.includes(dow);
+}
+
+export function getExtraShiftSubjectForDate(
+  cfg: ClassConfig | null | undefined,
+  dateKey: string
+): string {
+  if (!cfg) return 'Học thêm / Trái buổi';
+  const dow = getDayOfWeekFromDateKey(dateKey);
+  if (dow !== null && cfg.extraShiftSubjects && cfg.extraShiftSubjects[String(dow)]?.trim()) {
+    return cfg.extraShiftSubjects[String(dow)].trim();
+  }
+  return cfg.extraShiftLabel?.trim() || 'Học thêm / Phụ đạo trái buổi';
+}
+
+export function getEffectiveSessionConfig(
+  cfg?: ClassConfig | null,
+  sessionMode: 'main' | 'extra' = 'main',
+  overrideSchedules?: Partial<SchoolShiftSchedules> | null
+): {
+  startTime: string;
+  endTime: string;
+  lateMinutes: number;
+  lateEndTime: string;
+  isExtra: boolean;
+  shiftLabel: string;
+  sessionLabel: string;
+} {
+  const schedules = overrideSchedules
+    ? {
+        morning: normalizeShiftPreset(overrideSchedules.morning, DEFAULT_SHIFT_SCHEDULES.morning),
+        afternoon: normalizeShiftPreset(overrideSchedules.afternoon, DEFAULT_SHIFT_SCHEDULES.afternoon),
+      }
+    : getSchoolShiftSchedules();
+
+  const mainIsAfternoon =
+    cfg?.shift === 'afternoon' || (!cfg?.shift && Boolean(cfg?.startTime && cfg.startTime >= '12:00'));
+
+  if (sessionMode === 'extra') {
+    const oppositePreset = mainIsAfternoon ? schedules.morning : schedules.afternoon;
+    const startTime =
+      cfg?.extraStartTime && /^\d{2}:\d{2}$/.test(cfg.extraStartTime.trim())
+        ? cfg.extraStartTime.trim()
+        : oppositePreset.startTime;
+    const endTime =
+      cfg?.extraEndTime && /^\d{2}:\d{2}$/.test(cfg.extraEndTime.trim())
+        ? cfg.extraEndTime.trim()
+        : oppositePreset.endTime;
+    const lateMinutes =
+      typeof cfg?.extraLateMinutes === 'number' && Number.isFinite(cfg.extraLateMinutes)
+        ? normalizeLateMinutes(cfg.extraLateMinutes, oppositePreset.lateMinutes)
+        : normalizeLateMinutes(oppositePreset.lateMinutes, DEFAULT_LATE_GRACE_MINUTES);
+    const lateEndTime = addMinutesToTime(endTime, lateMinutes);
+    const shiftLabel = startTime >= '12:00' ? 'Ca chiều trái buổi' : 'Ca sáng trái buổi';
+    return {
+      startTime,
+      endTime,
+      lateMinutes,
+      lateEndTime,
+      isExtra: true,
+      shiftLabel,
+      sessionLabel: shiftLabel,
+    };
+  }
+
+  const startTime = cfg?.startTime || schedules.morning.startTime;
+  const endTime = cfg?.endTime || schedules.morning.endTime;
+  const lateMinutes = getEffectiveLateMinutes(cfg, schedules);
+  const lateEndTime = addMinutesToTime(endTime, lateMinutes);
+  const shiftLabel = mainIsAfternoon ? 'Ca chiều chính khóa' : 'Ca sáng chính khóa';
+  return {
+    startTime,
+    endTime,
+    lateMinutes,
+    lateEndTime,
+    isExtra: false,
+    shiftLabel,
+    sessionLabel: shiftLabel,
+  };
+}
+
 export function buildClassConfigForShift(
   existingCfg: ClassConfig | null,
   shift: AttendanceShift,
@@ -966,6 +1098,7 @@ export function buildClassConfigForShift(
   const fallback = shift === 'afternoon' ? DEFAULT_SHIFT_SCHEDULES.afternoon : DEFAULT_SHIFT_SCHEDULES.morning;
   const preset = normalizeShiftPreset(rawPreset, fallback);
   return {
+    ...(existingCfg || {}),
     lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : 0,
     lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : 0,
     radius: existingCfg?.radius && existingCfg.radius > 0 ? existingCfg.radius : 80,
@@ -1027,7 +1160,7 @@ export function isBeforeSchoolAttendanceStart(
 ): boolean {
   const rule = overrideRule ? normalizeSchoolAttendanceStart(overrideRule) : getSchoolAttendanceStart();
   if (!rule.enabled || !rule.startDate) return false;
-  const d = (dateStr || localDateKey()).trim();
+  const d = extractBaseDateKey(dateStr || localDateKey());
   if (!d) return false;
   if (d < rule.startDate) return true;
   if (d > rule.startDate) return false;
@@ -1038,10 +1171,6 @@ export function isBeforeSchoolAttendanceStart(
 
 /**
  * Check whether a class's session on `dateStr` occurs before the school-wide attendance start rule.
- * - Any date strictly before `startDate` is excluded.
- * - On `startDate`, if today hasn't reached `startTime` OR the class's full check-in+late window
- *   already ended before `startTime` (e.g., morning class when school starts counting in the afternoon),
- *   the session is considered before the start threshold.
  */
 export function isClassSessionBeforeAttendanceStart(
   dateStr: string,
@@ -1049,21 +1178,20 @@ export function isClassSessionBeforeAttendanceStart(
   currentNowTime?: string
 ): boolean {
   const rule = getSchoolAttendanceStart();
-  if (!rule.enabled || !rule.startDate || !dateStr) return false;
-  if (dateStr < rule.startDate) return true;
-  if (dateStr > rule.startDate) return false;
+  const baseDate = extractBaseDateKey(dateStr);
+  if (!rule.enabled || !rule.startDate || !baseDate) return false;
+  if (baseDate < rule.startDate) return true;
+  if (baseDate > rule.startDate) return false;
 
   const today = localDateKey();
   const nowTime = (currentNowTime || localTimeKey()).trim();
-  if (dateStr === today && nowTime < rule.startTime) {
+  if (baseDate === today && nowTime < rule.startTime) {
     return true;
   }
-  if (classCfg?.endTime) {
-    const lateMinutes = getEffectiveLateMinutes(classCfg);
-    const classLateEnd = addMinutesToTime(classCfg.endTime, lateMinutes);
-    if (classLateEnd < rule.startTime) {
-      return true;
-    }
+  const sessionMode = isExtraSessionDateKey(dateStr) ? 'extra' : 'main';
+  const sessionCfg = getEffectiveSessionConfig(classCfg, sessionMode);
+  if (sessionCfg.lateEndTime && sessionCfg.lateEndTime < rule.startTime) {
+    return true;
   }
   return false;
 }
@@ -1072,11 +1200,12 @@ export function isClassSessionBeforeAttendanceStart(
  * Tính số ngày cách hôm nay (dương: quá khứ, 0: hôm nay, âm: tương lai)
  */
 export function getDaysDiffFromToday(dateStr: string): number {
-  if (!dateStr) return 0;
+  const baseDate = extractBaseDateKey(dateStr);
+  if (!baseDate) return 0;
   const todayStr = localDateKey();
-  if (dateStr === todayStr) return 0;
+  if (baseDate === todayStr) return 0;
 
-  const parts1 = dateStr.split('-').map(Number);
+  const parts1 = baseDate.split('-').map(Number);
   const parts2 = todayStr.split('-').map(Number);
   if (parts1.length !== 3 || parts2.length !== 3) return 0;
 
@@ -1108,7 +1237,8 @@ export function isDateWithinLateWindow(dateStr: string, maxDays: number = getMax
 
 export function calculateSupplementDeadline(dateStr: string, maxDays: number = getMaxLateDays()): string {
   try {
-    const parts = dateStr.split('-').map(Number);
+    const baseDate = extractBaseDateKey(dateStr);
+    const parts = baseDate.split('-').map(Number);
     if (parts.length !== 3) return dateStr;
     const dt = new Date(parts[0], parts[1] - 1, parts[2]);
     dt.setDate(dt.getDate() + maxDays);
@@ -1294,18 +1424,20 @@ export function getWeekRange(dateStr: string): { start: string; end: string; lab
 
 export function isDateInReportRange(dateStr: string, mode: ReportMode, targetValue: string): boolean {
   if (!dateStr) return false;
+  const baseDate = extractBaseDateKey(dateStr);
+  const baseTarget = extractBaseDateKey(targetValue);
   if (mode === 'day') {
-    return dateStr === targetValue;
+    return dateStr === targetValue || baseDate === baseTarget;
   }
   if (mode === 'week') {
-    const { start, end } = getWeekRange(targetValue);
-    return dateStr >= start && dateStr <= end;
+    const { start, end } = getWeekRange(baseTarget);
+    return baseDate >= start && baseDate <= end;
   }
   if (mode === 'month') {
-    return dateStr.startsWith(targetValue);
+    return baseDate.startsWith(targetValue);
   }
   if (mode === 'semester') {
-    const parts = dateStr.split('-');
+    const parts = baseDate.split('-');
     if (parts.length === 3) {
       const m = parseInt(parts[1], 10);
       if (targetValue === 'HK1') {
