@@ -75,6 +75,7 @@ import {
   ACTIVE_SCHOOL_STORAGE_KEY,
   buildSchoolUrl,
   getSchoolAttendanceStart,
+  getSchoolDefaultGps,
   isClassSessionBeforeAttendanceStart,
   isBeforeSchoolAttendanceStart,
 } from '../utils/storage';
@@ -100,6 +101,7 @@ import { AdminExcuseAuditModal } from './AdminExcuseAuditModal';
 import { AdminLiveActivityModal } from './AdminLiveActivityModal';
 import { AdminShiftScheduleModal } from './AdminShiftScheduleModal';
 import { AdminAttendanceStartModal } from './AdminAttendanceStartModal';
+import { AdminGpsConfigModal } from './AdminGpsConfigModal';
 
 interface AdminViewProps {
   onOpenLightbox: (data: any) => void;
@@ -161,6 +163,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // System Settings state (BGH)
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showShiftScheduleModal, setShowShiftScheduleModal] = useState<boolean>(false);
+  const [showGpsConfigModal, setShowGpsConfigModal] = useState<boolean>(false);
   const [showAttendanceStartModal, setShowAttendanceStartModal] = useState<boolean>(false);
   const [lateDaysInput, setLateDaysInput] = useState<number>(getMaxLateDays());
   const [newMasterPin, setNewMasterPin] = useState<string>('');
@@ -1131,6 +1134,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
           {!isUnion && (
             <button
               type="button"
+              onClick={() => setShowGpsConfigModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#3E7C6B] hover:bg-[#346a5b] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs border border-emerald-400/30"
+              title="BGH cấu hình vị trí GPS hội tụ đa điểm và bán kính điểm danh cho tất cả các lớp"
+            >
+              <MapPin className="w-3.5 h-3.5 text-emerald-200" />
+              <span>GPS các lớp</span>
+              {classList.length > 0 && (() => {
+                const gpsCount = classList.filter((l) => {
+                  const c = getClassConfig(l);
+                  return Boolean(c && (c.lat !== 0 || c.lng !== 0));
+                }).length;
+                return (
+                  <span className="px-1.5 py-0.2 bg-emerald-950/35 text-emerald-100 rounded text-[10px] font-mono">
+                    {gpsCount}/{classList.length}
+                  </span>
+                );
+              })()}
+            </button>
+          )}
+
+          {!isUnion && (
+            <button
+              type="button"
               onClick={() => setShowAttendanceStartModal(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#2A4D42] hover:bg-[#345c50] text-[#F4F0E4] rounded-xl text-xs font-bold transition-colors cursor-pointer border border-emerald-500/30"
               title="BGH cài đặt ngày và giờ (24h) bắt đầu tính điểm danh cho toàn trường"
@@ -1655,6 +1681,49 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   >
                     <Clock className="w-3.5 h-3.5 text-emerald-300" />
                     <span>Thiết lập giờ Sáng / Chiều</span>
+                  </button>
+                </div>
+              );
+            })()}
+            {/* Setting 3a2: School-wide GPS & Radius for All Classes */}
+            {(() => {
+              const defGps = getSchoolDefaultGps();
+              const configuredGpsCount = classList.filter((l) => {
+                const c = getClassConfig(l);
+                return Boolean(c && (c.lat !== 0 || c.lng !== 0));
+              }).length;
+              return (
+                <div className="md:col-span-2 bg-[#E1EEE8]/65 border border-[#3E7C6B]/35 rounded-xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-extrabold text-[#1B241F] flex items-center gap-1.5 uppercase tracking-wide">
+                      <MapPin className="w-4 h-4 text-[#3E7C6B]" />
+                      Cấu hình vị trí GPS &amp; Bán kính cho tất cả các lớp
+                    </span>
+                    <p className="text-[11px] text-[#5B6A61] leading-relaxed">
+                      Đo đa điểm hội tụ (khử nhiễu tường chắn &amp; thời tiết) và áp dụng đồng loạt tọa độ GPS, bán kính điểm danh cho toàn trường hoặc từng khối/lớp (giữ nguyên giờ điểm danh và lịch trái buổi).
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-bold">
+                      <span className="px-2.5 py-1 rounded-lg bg-white text-[#245346] border border-[#3E7C6B]/30">
+                        📍 Đã có GPS: {configuredGpsCount}/{classList.length} lớp
+                      </span>
+                      {defGps ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-white text-[#1F3B32] border border-[#3E7C6B]/30 font-mono">
+                          Mặc định trường: {defGps.lat.toFixed(5)}, {defGps.lng.toFixed(5)} (R={defGps.radius}m)
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40">
+                          Chưa đặt GPS mặc định toàn trường
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowGpsConfigModal(true)}
+                    className="px-4 py-2.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-xl text-xs font-extrabold transition-colors cursor-pointer shadow-xs shrink-0 flex items-center justify-center gap-1.5"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Cấu hình GPS các lớp</span>
                   </button>
                 </div>
               );
@@ -2594,6 +2663,19 @@ export const AdminView: React.FC<AdminViewProps> = ({
           onSaved={(msg) => {
             refreshData();
             setSchoolBannerFeedback({ type: 'success', msg });
+          }}
+        />
+      )}
+
+      {!isUnion && (
+        <AdminGpsConfigModal
+          isOpen={showGpsConfigModal}
+          onClose={() => setShowGpsConfigModal(false)}
+          classList={classList}
+          onSaved={(msg) => {
+            refreshData();
+            setSchoolBannerFeedback({ type: 'success', msg });
+            setSettingsFeedback({ type: 'success', msg });
           }}
         />
       )}

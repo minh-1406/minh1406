@@ -7,6 +7,9 @@ import {
   fmtTime,
   getClassConfig,
   isClassSessionBeforeAttendanceStart,
+  extractBaseDateKey,
+  isExtraSessionDateKey,
+  analyzeExtraSessionCluster,
 } from '../utils/storage';
 
 interface AdminFlaggedModalProps {
@@ -23,7 +26,7 @@ interface FlaggedRecord {
   action: string;
   updatedAt: number;
   timeDiffHours?: number;
-  type: 'device_duplicate' | 'late_update';
+  type: 'device_duplicate' | 'late_update' | 'cluster_outlier';
   flagReason?: string;
 }
 
@@ -42,23 +45,48 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
           if (raw) {
             const dayData = JSON.parse(raw) as DayData;
             const parts = key.split(':');
-            const dateStr = parts[parts.length - 1]; // YYYY-MM-DD
+            const dateStr = parts[parts.length - 1]; // YYYY-MM-DD hoặc YYYY-MM-DD_extra
             const slug = parts[parts.length - 2];
             
             // Find proper class name from slug
             const lopName = classList.find(c => c.replace(/\s+/g, '').toLowerCase() === slug) || slug.toUpperCase();
+            const classCfg = getClassConfig(lopName);
 
             // Skip sessions before BGH school-wide attendance start threshold
-            if (isClassSessionBeforeAttendanceStart(dateStr, getClassConfig(lopName))) {
+            if (isClassSessionBeforeAttendanceStart(dateStr, classCfg)) {
               continue;
             }
 
-            const targetDateObj = new Date(`${dateStr}T00:00:00`);
+            const baseDateStr = extractBaseDateKey(dateStr);
+            const targetDateObj = new Date(`${baseDateStr}T00:00:00`);
             // Target date end: 23:59:59
             const targetDateEnd = new Date(targetDateObj);
             targetDateEnd.setHours(23, 59, 59, 999);
 
             if (dayData.records) {
+              // 0. Check extra-session GPS cluster outliers (off-campus remote check-in fraud)
+              if (isExtraSessionDateKey(dateStr)) {
+                const cluster = analyzeExtraSessionCluster(dayData.records, classCfg?.radius);
+                if (cluster.hasCluster && cluster.outlierIds.length > 0) {
+                  cluster.outlierIds.forEach((studentId) => {
+                    const rec = dayData.records[studentId];
+                    if (!rec) return;
+                    flags.push({
+                      lop: lopName,
+                      date: dateStr,
+                      studentId,
+                      studentName: rec.name || studentId,
+                      action: 'Cảnh báo điểm danh trái buổi từ xa (lệch cụm lớp)',
+                      updatedAt: rec.checkinTime || targetDateEnd.getTime(),
+                      type: 'cluster_outlier',
+                      flagReason:
+                        cluster.reasonsByStudentId[studentId] ||
+                        `Đứng lệch xa cụm lớp học trái buổi (ngưỡng ${cluster.clusterRadius}m)`,
+                    });
+                  });
+                }
+              }
+
               Object.keys(dayData.records).forEach((studentId) => {
                 const rec = dayData.records[studentId];
 
@@ -121,7 +149,7 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
                 Cờ Cảnh Báo Bất Thường &amp; Trùng Thiết Bị
               </h2>
               <p className="text-[12px] text-[#5B6A61] font-medium mt-0.5">
-                Danh sách phát hiện gian lận trùng thiết bị điểm danh hộ và các trường hợp cập nhật trễ sau 24 giờ.
+                Phát hiện trùng thiết bị điểm danh hộ, điểm danh trái buổi lệch xa cụm lớp và các trường hợp cập nhật trễ sau 24 giờ.
               </p>
             </div>
           </div>
@@ -141,7 +169,7 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
                 <ShieldAlert className="w-8 h-8 opacity-50" />
               </div>
               <h3 className="text-[#1B241F] font-bold mb-1">Không có cảnh báo bất thường nào</h3>
-              <p className="text-[#5B6A61] text-sm">Hệ thống chưa ghi nhận trường hợp trùng thiết bị điểm danh hộ hoặc cập nhật điểm danh trễ hạn.</p>
+              <p className="text-[#5B6A61] text-sm">Hệ thống chưa ghi nhận trường hợp trùng thiết bị, điểm danh trái buổi từ xa hoặc cập nhật trễ hạn.</p>
             </div>
           ) : (
             <div className="bg-white rounded-xl border border-[#D7DCCB] overflow-hidden">
@@ -180,6 +208,15 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
                                 {rec.flagReason}
                               </div>
                             </div>
+                          ) : rec.type === 'cluster_outlier' ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-100 text-rose-900 border border-rose-300">
+                                📍 Lệch cụm GPS trái buổi
+                              </span>
+                              <div className="text-[11px] text-rose-800 italic">
+                                {rec.flagReason}
+                              </div>
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200/50">
                               {rec.action}
@@ -199,6 +236,11 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
                             <div className="inline-flex items-center gap-1 text-red-700 font-extrabold bg-red-100 px-2.5 py-1 rounded-md text-xs border border-red-300">
                               <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
                               Cảnh báo gian lận
+                            </div>
+                          ) : rec.type === 'cluster_outlier' ? (
+                            <div className="inline-flex items-center gap-1 text-rose-800 font-extrabold bg-rose-100 px-2.5 py-1 rounded-md text-xs border border-rose-300">
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                              Nghi ĐD từ xa
                             </div>
                           ) : (
                             <div className="inline-flex items-center gap-1 text-amber-800 font-bold bg-amber-100 px-2 py-1 rounded-md text-xs border border-amber-200">

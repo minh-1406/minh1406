@@ -43,6 +43,7 @@ import {
   TeacherAuthState,
   SpecialCheckinRule,
   PhotoExifMetadata,
+  StudentDeviceBinding,
 } from '../types';
 import {
   getRoster,
@@ -81,6 +82,9 @@ import {
   getExtraShiftSubjectForDate,
   getEffectiveSessionConfig,
   getWeekdayLabel,
+  analyzeExtraSessionCluster,
+  getEffectiveExtraClusterRadius,
+  getClassDeviceBindings,
 } from '../utils/storage';
 import {
   syncSaveDayData,
@@ -94,6 +98,8 @@ import {
   syncGetSpecialRules,
   syncSaveSpecialRule,
   syncDeleteSpecialRule,
+  syncGetClassDeviceBindings,
+  syncUnbindStudentDevice,
 } from '../utils/firestoreSync';
 
 import { ReportsModal } from './ReportsModal';
@@ -221,6 +227,15 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   // Auto Notification state
   const [showAutoNotificationModal, setShowAutoNotificationModal] = useState<boolean>(false);
   const [notificationSent, setNotificationSent] = useState<boolean>(false);
+
+  // 1-to-1 Device Binding state for current class
+  const [deviceBindings, setDeviceBindings] = useState<Record<string, StudentDeviceBinding>>({});
+  const [unbindingStudent, setUnbindingStudent] = useState<{
+    id: string;
+    name: string;
+    binding: StudentDeviceBinding;
+  } | null>(null);
+  const [isUnbindingDevice, setIsUnbindingDevice] = useState<boolean>(false);
 
   // Computed list of all submitted photos (Proxy attendance + Excuses)
   const submittedPhotos = useMemo(() => {
@@ -359,6 +374,44 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     setDayDataState(currentDay);
   };
 
+  const refreshDeviceBindings = async (lopOverride?: string) => {
+    const targetLop = lopOverride || selectedLop;
+    if (!targetLop) {
+      setDeviceBindings({});
+      return;
+    }
+    setDeviceBindings(getClassDeviceBindings(targetLop));
+    const freshMap = await syncGetClassDeviceBindings(targetLop);
+    setDeviceBindings(freshMap);
+  };
+
+  useEffect(() => {
+    refreshDeviceBindings(selectedLop);
+  }, [selectedLop]);
+
+  const handleConfirmUnbindDevice = async () => {
+    if (!unbindingStudent || !selectedLop || isUnbindingDevice) return;
+    setIsUnbindingDevice(true);
+    try {
+      const ok = await syncUnbindStudentDevice(
+        selectedLop,
+        unbindingStudent.id,
+        unbindingStudent.name
+      );
+      if (ok) {
+        setDeviceBindings(getClassDeviceBindings(selectedLop));
+        showFeedback(
+          `Đã gỡ khóa thiết bị cho học sinh ${unbindingStudent.name} (${unbindingStudent.id}). Lần điểm danh hợp lệ tiếp theo sẽ tự động khóa vào máy mới.`
+        );
+      } else {
+        showFeedback('Không thể gỡ khóa thiết bị lúc này. Vui lòng thử lại.', 'error');
+      }
+      setUnbindingStudent(null);
+    } finally {
+      setIsUnbindingDevice(false);
+    }
+  };
+
   useEffect(() => {
     loadClassData();
     if (selectedLop && selectedDate) {
@@ -367,6 +420,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       });
       const handleStorageUpdate = () => {
         loadClassData();
+        setDeviceBindings(getClassDeviceBindings(selectedLop));
       };
       window.addEventListener('app_storage_updated', handleStorageUpdate);
       return () => {
@@ -1846,6 +1900,10 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     currentCfg,
     isViewingExtraSession ? 'extra' : 'main'
   );
+  const extraClusterAnalysis = useMemo(() => {
+    if (!isViewingExtraSession) return null;
+    return analyzeExtraSessionCluster(dayData.records, currentCfg?.radius);
+  }, [isViewingExtraSession, dayData.records, currentCfg?.radius]);
   const maxLateDays = getMaxLateDays();
   const windowCheck = isDateWithinLateWindow(selectedDate, maxLateDays);
 
@@ -1907,7 +1965,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     bannerClass = 'bg-[#FEF7EC] text-[#8C5E14] border border-[#C98A3B]/40';
     bannerText = `${sessionBannerPrefix}Chưa đến ngày giờ BGH bắt đầu tính điểm danh toàn trường (từ ${schoolStartRule.startTime} ngày ${fmtDateVN(schoolStartRule.startDate)}). Các số liệu trước mốc này không tính vào vắng mặt hay báo cáo chuyên cần.`;
   } else if (!isEffectivelyClosed) {
-    if (!currentCfg || currentCfg.lat === 0) {
+    if (!currentCfg || (!isViewingExtraSession && currentCfg.lat === 0)) {
       bannerClass = 'bg-[#F5E6D0] text-[#7A521E]';
       bannerText = `${sessionBannerPrefix}Lớp chưa được cấu hình vị trí & khung giờ.`;
     } else if (nowKey < activeSessionWin.startTime) {
@@ -2830,6 +2888,9 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                               </div>
                             </div>
                           )}
+                          <div className="bg-[#E1EEE8]/70 border border-[#3E7C6B]/30 rounded-xl px-3 py-2 text-[11px] text-[#1F3B32] leading-relaxed">
+                            <b>📍 Học xa trường không cần cài thêm địa điểm:</b> Điểm danh trái buổi tự động gom cụm GPS của cả lớp (từ ≥ 3 HS, bán kính đối chiếu <b>{getEffectiveExtraClusterRadius(config.radius)}m</b>) và tự gắn cờ cảnh báo nếu có học sinh đứng từ xa.
+                          </div>
                         </div>
                       </div>
                     )}
@@ -3209,7 +3270,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
             )}
 
             {/* Special Monitoring Section */}
-            <SpecialMonitoringSection roster={roster} />
+            <SpecialMonitoringSection
+              roster={roster}
+              selectedLop={selectedLop}
+              onDeviceBindingsChanged={() => refreshDeviceBindings(selectedLop)}
+            />
 
             {/* Thống kê chuyên cần trực quan (Giống Quản trị) */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
@@ -3346,6 +3411,51 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                 <span>📷 Xem tất cả ảnh đã gửi ({submittedPhotos.length})</span>
               </button>
             </div>
+
+            {isViewingExtraSession && extraClusterAnalysis && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border flex flex-wrap items-center justify-between gap-2 ${
+                  !extraClusterAnalysis.hasCluster
+                    ? 'bg-[#FEF7EC] border-[#C98A3B]/40 text-[#7A521E]'
+                    : extraClusterAnalysis.outlierIds.length > 0
+                    ? 'bg-red-50 border-red-300 text-red-900'
+                    : 'bg-[#E1EEE8] border-[#3E7C6B]/30 text-[#1F3B32]'
+                }`}
+              >
+                <div className="flex items-start gap-2 leading-relaxed">
+                  <MapPin className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    {!extraClusterAnalysis.hasCluster ? (
+                      <>
+                        <b>Đối chiếu GPS tự động theo cụm lớp (Trái buổi):</b> Hiện có{' '}
+                        <b>{extraClusterAnalysis.totalWithGps}</b> HS điểm danh kèm GPS (cần từ <b>3 HS</b> trở lên tại cùng khu vực để xác lập cụm lớp • ngưỡng bán kính{' '}
+                        <b>{extraClusterAnalysis.clusterRadius}m</b>).
+                      </>
+                    ) : extraClusterAnalysis.outlierIds.length > 0 ? (
+                      <>
+                        <b>🚨 Cảnh báo điểm danh từ xa (Trái buổi):</b> Phát hiện{' '}
+                        <b>{extraClusterAnalysis.outlierIds.length} HS</b> đứng lệch xa cụm lớp (&gt;
+                        {extraClusterAnalysis.clusterRadius}m) • Đã xác thực{' '}
+                        <b>
+                          {extraClusterAnalysis.inlierCount}/{extraClusterAnalysis.totalWithGps}
+                        </b>{' '}
+                        HS cùng vị trí lớp ({extraClusterAnalysis.centerLat.toFixed(5)},{' '}
+                        {extraClusterAnalysis.centerLng.toFixed(5)}).
+                      </>
+                    ) : (
+                      <>
+                        <b>✓ Cụm vị trí lớp học trái buổi hợp lệ:</b>{' '}
+                        <b>
+                          {extraClusterAnalysis.inlierCount}/{extraClusterAnalysis.totalWithGps}
+                        </b>{' '}
+                        HS cùng đứng trong phạm vi <b>{extraClusterAnalysis.clusterRadius}m</b> quanh tâm cụm lớp ({extraClusterAnalysis.centerLat.toFixed(5)},{' '}
+                        {extraClusterAnalysis.centerLng.toFixed(5)}). Không có HS đứng từ xa.
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Attendance Table */}
             <div className="border border-[#D7DCCB] rounded-xl overflow-hidden bg-white shadow-2xs">
@@ -3564,6 +3674,36 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                     {student.isMonitor ? '⭐ Ban Cán Sự' : '+ BCS'}
                                   </button>
                                 </div>
+                                {(() => {
+                                  const boundDevice =
+                                    deviceBindings[student.id.trim().toLowerCase()];
+                                  if (!boundDevice) return null;
+                                  return (
+                                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                      <span
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#E1EEE8] text-[#1F3B32] border border-[#3E7C6B]/30"
+                                        title={`Khóa 1 máy – 1 HS: ${boundDevice.deviceLabel || 'Thiết bị web'} • Khóa lúc ${format24hDateTime(boundDevice.boundAt)}${boundDevice.changeCount > 0 ? ` • Đã duyệt đổi máy ${boundDevice.changeCount} lần` : ''}`}
+                                      >
+                                        🔒 {boundDevice.deviceLabel || 'Đã khóa máy'}
+                                        {boundDevice.changeCount > 0 && ` (đổi ${boundDevice.changeCount}l)`}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setUnbindingStudent({
+                                            id: student.id,
+                                            name: student.name,
+                                            binding: boundDevice,
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-colors cursor-pointer"
+                                        title="Gỡ khóa máy cũ để học sinh đăng ký lại máy mới"
+                                      >
+                                        🔓 Gỡ máy
+                                      </button>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </td>
 
@@ -3605,21 +3745,61 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                             {/* Col 4: Giờ & GPS */}
                             <td className="py-3 px-3 text-xs text-[#5B6A61]">
                               {rec?.checkinTime ? (
-                                <div className="space-y-0.5">
-                                  <div className="font-bold text-[#1B241F]">
-                                    ⏰ {fmtTime(rec.checkinTime)}
-                                  </div>
-                                  {rec.distance !== undefined && (
-                                    <div className="text-[11px] text-emerald-800 font-medium">
-                                      📍 ~{Math.round(rec.distance)}m
+                                (() => {
+                                  const clusterDist =
+                                    isViewingExtraSession && extraClusterAnalysis?.hasCluster
+                                      ? extraClusterAnalysis.distancesByStudentId[student.id]
+                                      : undefined;
+                                  const clusterReason =
+                                    isViewingExtraSession && extraClusterAnalysis?.hasCluster
+                                      ? extraClusterAnalysis.reasonsByStudentId[student.id]
+                                      : undefined;
+                                  const hasRawGps =
+                                    (typeof rec.checkinLat === 'number' && rec.checkinLat !== 0) ||
+                                    (typeof rec.proxyLat === 'number' && rec.proxyLat !== 0);
+                                  const gpsAcc = Math.round(
+                                    rec.checkinAccuracy ?? rec.proxyAccuracy ?? 25
+                                  );
+
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <div className="font-bold text-[#1B241F]">
+                                        ⏰ {fmtTime(rec.checkinTime)}
+                                      </div>
+                                      {isViewingExtraSession ? (
+                                        clusterDist !== undefined ? (
+                                          <div
+                                            className={`text-[11px] font-medium ${
+                                              clusterReason ? 'text-red-700 font-bold' : 'text-emerald-800'
+                                            }`}
+                                          >
+                                            📍 Cách cụm lớp ~{clusterDist}m
+                                          </div>
+                                        ) : hasRawGps && rec.checkinSource !== 'manual' ? (
+                                          <div className="text-[11px] text-[#5B6A61] font-medium">
+                                            📍 Đã lưu GPS (±{gpsAcc}m)
+                                          </div>
+                                        ) : null
+                                      ) : (
+                                        rec.distance !== undefined && (
+                                          <div className="text-[11px] text-emerald-800 font-medium">
+                                            📍 ~{Math.round(rec.distance)}m
+                                          </div>
+                                        )
+                                      )}
+                                      {clusterReason && (
+                                        <div className="text-[10px] text-red-800 font-bold bg-red-50 p-1 rounded border border-red-300 mt-1">
+                                          🚨 {clusterReason}
+                                        </div>
+                                      )}
+                                      {rec.flagged && (
+                                        <div className="text-[10px] text-amber-800 font-bold bg-amber-50 p-1 rounded border border-amber-200 mt-1">
+                                          ⚠️ {rec.flagReason || 'Trùng thiết bị'}
+                                        </div>
+                                      )}
                                     </div>
-                                  )}
-                                  {rec.flagged && (
-                                    <div className="text-[10px] text-amber-800 font-bold bg-amber-50 p-1 rounded border border-amber-200 mt-1">
-                                      ⚠️ {rec.flagReason || 'Trùng thiết bị'}
-                                    </div>
-                                  )}
-                                </div>
+                                  );
+                                })()
                               ) : (
                                 <span className="text-gray-400 italic">—</span>
                               )}
@@ -4714,6 +4894,68 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                 className="w-full py-2.5 px-4 bg-[#1F3B32] hover:bg-[#152a23] text-[#F4F0E4] rounded-xl text-sm font-bold transition-all shadow-md hover:shadow-lg cursor-pointer"
               >
                 Xác nhận
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xác nhận GVCN gỡ khóa thiết bị 1 máy - 1 học sinh */}
+      {unbindingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-[#FBFAF5] border-2 border-[#C98A3B] rounded-2xl shadow-2xl max-w-md w-full p-5 sm:p-6 relative space-y-4">
+            <button
+              type="button"
+              onClick={() => setUnbindingStudent(null)}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-lg text-[#5B6A61] hover:bg-[#EAE7DD] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center shrink-0">
+                <Unlock className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-[#1B241F]">
+                  Gỡ khóa thiết bị học sinh
+                </h3>
+                <p className="text-xs text-[#5B6A61] mt-0.5">
+                  {unbindingStudent.name} ({unbindingStudent.id}) — Lớp {selectedLop}
+                </p>
+              </div>
+            </div>
+            <div className="bg-white border border-[#D7DCCB] rounded-xl p-3 text-xs text-[#1B241F] space-y-1">
+              <div>
+                <b>Thiết bị đang khóa:</b> {unbindingStudent.binding.deviceLabel || 'Thiết bị web'}
+              </div>
+              <div>
+                <b>Thời điểm khóa:</b> {format24hDateTime(unbindingStudent.binding.boundAt)}
+              </div>
+              {unbindingStudent.binding.changeCount > 0 && (
+                <div className="text-amber-800 font-semibold">
+                  Số lần đã đổi máy trước đó: {unbindingStudent.binding.changeCount} lần
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-[#5B6A61] leading-relaxed">
+              Sau khi gỡ khóa, thiết bị cũ sẽ bị hủy liên kết. Ở lần điểm danh GPS hợp lệ tiếp theo, hệ thống sẽ tự động khóa cố định vào điện thoại mới của học sinh.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isUnbindingDevice}
+                onClick={() => setUnbindingStudent(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#EEF1E7] hover:bg-[#E1E5D8] text-[#1B241F] cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isUnbindingDevice}
+                onClick={handleConfirmUnbindDevice}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-700 hover:bg-amber-800 text-white shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                {isUnbindingDevice ? 'Đang gỡ khóa...' : '🔓 Xác nhận gỡ khóa máy'}
               </button>
             </div>
           </div>

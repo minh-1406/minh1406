@@ -26,6 +26,13 @@ export interface SchoolAttendanceStart {
   updatedAt?: number;
 }
 
+export interface SchoolDefaultGps {
+  lat: number;
+  lng: number;
+  radius: number; // in meters
+  updatedAt?: number;
+}
+
 export interface ClassConfig {
   lat: number;
   lng: number;
@@ -275,10 +282,26 @@ export interface SpecialCheckinRule {
   isActive: boolean;
 }
 
-export interface PendingDeviceRequest {
-  id: string; // studentId + "_" + fp
+export interface StudentDeviceBinding {
+  lop: string;
   studentId: string;
   studentName: string;
   fingerprint: string;
+  deviceLabel?: string;
+  boundAt: number;
+  lastSeenAt: number;
+  changeCount: number;
+  approvedByTeacher?: boolean;
+}
+
+export interface PendingDeviceRequest {
+  id: string; // `${lopSlug}_${studentId}_${fp}` hoặc `${studentId}_${fp}`
+  lop?: string;
+  studentId: string;
+  studentName: string;
+  fingerprint: string;
+  deviceLabel?: string;
+  previousFingerprint?: string;
+  reason?: string;
   requestedAt: number;
 }

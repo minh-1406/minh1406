@@ -17,6 +17,8 @@ import {
   ShiftSchedulePreset,
   SchoolShiftSchedules,
   SchoolAttendanceStart,
+  SchoolDefaultGps,
+  StudentDeviceBinding,
 } from '../types';
 
 export function pad(n: number): string {
@@ -610,6 +612,44 @@ export function getDeviceFingerprint(): string {
   return hashStr(parts);
 }
 
+/**
+ * Trả về nhãn thiết bị dễ đọc cho GVCN (VD: "iPhone • Safari", "Android • Chrome")
+ */
+export function getDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Thiết bị web';
+  const ua = navigator.userAgent || '';
+  let os = 'Thiết bị';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Trình duyệt';
+  if (/Zalo/i.test(ua)) browser = 'Zalo';
+  else if (/FBAN|FBAV/i.test(ua)) browser = 'Facebook';
+  else if (/Edg/i.test(ua)) browser = 'Edge';
+  else if (/CriOS|Chrome/i.test(ua)) browser = 'Chrome';
+  else if (/FxiOS|Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+
+  return `${os} • ${browser}`;
+}
+
+export function getClassDeviceBindings(lop: string): Record<string, StudentDeviceBinding> {
+  if (!lop) return {};
+  return sGet<Record<string, StudentDeviceBinding>>(`classDeviceBindings:${lopSlug(lop)}`, {});
+}
+
+export function setClassDeviceBindings(
+  lop: string,
+  map: Record<string, StudentDeviceBinding>
+): void {
+  if (!lop) return;
+  sSet(`classDeviceBindings:${lopSlug(lop)}`, map);
+}
+
 // Image compression to Data URL (canvas-based)
 // 'excuse': giữ độ nét cao (~850-1000px, tối đa ~90KB) để đọc rõ chữ viết tay trên đơn xin phép
 // 'proxy': nén gọn nhẹ (~33KB) cho ảnh điểm danh hộ nhận diện khuôn mặt & lớp học
@@ -1089,6 +1129,71 @@ export function getEffectiveSessionConfig(
   };
 }
 
+export const SCHOOL_DEFAULT_GPS_KEY = 'security:defaultGps';
+
+export function normalizeSchoolDefaultGps(
+  raw?: Partial<SchoolDefaultGps> | null
+): SchoolDefaultGps | null {
+  if (!raw) return null;
+  const lat = typeof raw.lat === 'number' && Number.isFinite(raw.lat) ? raw.lat : 0;
+  const lng = typeof raw.lng === 'number' && Number.isFinite(raw.lng) ? raw.lng : 0;
+  const radius =
+    typeof raw.radius === 'number' && Number.isFinite(raw.radius) && raw.radius > 0
+      ? Math.min(2000, Math.max(10, Math.round(raw.radius)))
+      : 80;
+  if (lat === 0 && lng === 0) return null;
+  return {
+    lat,
+    lng,
+    radius,
+    ...(typeof raw.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+export function getSchoolDefaultGps(): SchoolDefaultGps | null {
+  const stored = sGet<Partial<SchoolDefaultGps> | null>(SCHOOL_DEFAULT_GPS_KEY, null);
+  return normalizeSchoolDefaultGps(stored);
+}
+
+export function setSchoolDefaultGps(gps: SchoolDefaultGps | null): boolean {
+  if (!gps) {
+    return sSet(SCHOOL_DEFAULT_GPS_KEY, null);
+  }
+  const normalized = normalizeSchoolDefaultGps({
+    ...gps,
+    updatedAt: gps.updatedAt || Date.now(),
+  });
+  return sSet(SCHOOL_DEFAULT_GPS_KEY, normalized);
+}
+
+export function buildClassConfigWithGps(
+  existingCfg: ClassConfig | null,
+  gps: { lat: number; lng: number; radius: number },
+  schedules: SchoolShiftSchedules = getSchoolShiftSchedules()
+): ClassConfig {
+  const fallbackShift: AttendanceShift =
+    existingCfg?.shift === 'afternoon' || (!existingCfg?.shift && Boolean(existingCfg?.startTime && existingCfg.startTime >= '12:00'))
+      ? 'afternoon'
+      : 'morning';
+  const preset = fallbackShift === 'afternoon' ? schedules.afternoon : schedules.morning;
+  const cleanRadius = Math.min(2000, Math.max(10, Math.round(gps.radius || 80)));
+
+  return {
+    ...(existingCfg || {}),
+    lat: gps.lat,
+    lng: gps.lng,
+    radius: cleanRadius,
+    startTime: existingCfg?.startTime || preset.startTime,
+    endTime: existingCfg?.endTime || preset.endTime,
+    excuseDeadline: existingCfg?.excuseDeadline || preset.excuseDeadline,
+    lateMinutes:
+      typeof existingCfg?.lateMinutes === 'number' && Number.isFinite(existingCfg.lateMinutes)
+        ? existingCfg.lateMinutes
+        : preset.lateMinutes,
+    ...(existingCfg?.shift ? { shift: existingCfg.shift } : { shift: fallbackShift }),
+  };
+}
+
 export function buildClassConfigForShift(
   existingCfg: ClassConfig | null,
   shift: AttendanceShift,
@@ -1097,11 +1202,15 @@ export function buildClassConfigForShift(
   const rawPreset = shift === 'afternoon' ? schedules.afternoon : schedules.morning;
   const fallback = shift === 'afternoon' ? DEFAULT_SHIFT_SCHEDULES.afternoon : DEFAULT_SHIFT_SCHEDULES.morning;
   const preset = normalizeShiftPreset(rawPreset, fallback);
+  const defaultGps = !existingCfg ? getSchoolDefaultGps() : null;
   return {
     ...(existingCfg || {}),
-    lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : 0,
-    lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : 0,
-    radius: existingCfg?.radius && existingCfg.radius > 0 ? existingCfg.radius : 80,
+    lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : defaultGps?.lat ?? 0,
+    lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : defaultGps?.lng ?? 0,
+    radius:
+      existingCfg?.radius && existingCfg.radius > 0
+        ? existingCfg.radius
+        : defaultGps?.radius ?? 80,
     startTime: preset.startTime,
     endTime: preset.endTime,
     excuseDeadline: preset.excuseDeadline,
@@ -2020,3 +2129,179 @@ export function acquireConvergedGpsPosition(
     }, maxWaitMs);
   });
 }
+
+export interface ExtraSessionClusterAnalysis {
+  hasCluster: boolean;
+  centerLat: number;
+  centerLng: number;
+  clusterRadius: number;
+  totalWithGps: number;
+  inlierCount: number;
+  outlierIds: string[];
+  distancesByStudentId: Record<string, number>;
+  reasonsByStudentId: Record<string, string>;
+}
+
+export function getEffectiveExtraClusterRadius(classRadius?: number): number {
+  if (typeof classRadius === 'number' && Number.isFinite(classRadius) && classRadius > 0) {
+    return Math.max(100, Math.round(classRadius));
+  }
+  return 100;
+}
+
+/**
+ * Tự động xác định cụm vị trí trung tâm của cả lớp trong buổi điểm danh Trái buổi / Học thêm
+ * (không cần GVCN/BCS khai báo địa điểm trước).
+ * - Khi có từ 3 học sinh trở lên điểm danh kèm GPS, tìm cụm đông nhất (>= 50% số HS, tối thiểu 2 HS)
+ *   làm tọa độ trung tâm thực tế của lớp.
+ * - Học sinh đứng lệch khỏi tâm cụm vượt ngưỡng bán kính (đã bù sai số sóng GPS trong nhà)
+ *   sẽ được gắn cờ cảnh báo nghi điểm danh từ xa.
+ */
+export function analyzeExtraSessionCluster(
+  records: Record<string, AttendanceRecord> | null | undefined,
+  classRadius?: number
+): ExtraSessionClusterAnalysis {
+  const clusterRadius = getEffectiveExtraClusterRadius(classRadius);
+  const emptyResult: ExtraSessionClusterAnalysis = {
+    hasCluster: false,
+    centerLat: 0,
+    centerLng: 0,
+    clusterRadius,
+    totalWithGps: 0,
+    inlierCount: 0,
+    outlierIds: [],
+    distancesByStudentId: {},
+    reasonsByStudentId: {},
+  };
+
+  if (!records) return emptyResult;
+
+  interface GpsPoint {
+    studentId: string;
+    lat: number;
+    lng: number;
+    accuracy: number;
+  }
+
+  const points: GpsPoint[] = [];
+  Object.keys(records).forEach((studentId) => {
+    const rec = records[studentId];
+    if (!rec) return;
+    if (rec.isLockedAbsent) return;
+    if (rec.status !== 'present' && rec.status !== 'late') return;
+    if (rec.checkinSource === 'manual') return;
+    const lat = typeof rec.checkinLat === 'number' && Number.isFinite(rec.checkinLat) ? rec.checkinLat : rec.proxyLat;
+    const lng = typeof rec.checkinLng === 'number' && Number.isFinite(rec.checkinLng) ? rec.checkinLng : rec.proxyLng;
+    if (typeof lat !== 'number' || typeof lng !== 'number' || (lat === 0 && lng === 0)) return;
+    const rawAcc =
+      typeof rec.checkinAccuracy === 'number' && Number.isFinite(rec.checkinAccuracy)
+        ? rec.checkinAccuracy
+        : typeof rec.proxyAccuracy === 'number' && Number.isFinite(rec.proxyAccuracy)
+        ? rec.proxyAccuracy
+        : 25;
+    points.push({
+      studentId,
+      lat,
+      lng,
+      accuracy: Math.max(5, Math.round(rawAcc)),
+    });
+  });
+
+  if (points.length < 3) {
+    return {
+      ...emptyResult,
+      totalWithGps: points.length,
+    };
+  }
+
+  // Tìm điểm hạt nhân có số bạn lân cận trong ngưỡng bán kính đông nhất (tránh bị lệch tâm bởi outlier xa)
+  let bestNeighbors: GpsPoint[] = [];
+  let bestDistSum = Infinity;
+  let bestAnchorAcc = Infinity;
+
+  for (let i = 0; i < points.length; i++) {
+    const anchor = points[i];
+    const neighbors: GpsPoint[] = [];
+    let distSum = 0;
+    for (let j = 0; j < points.length; j++) {
+      const peer = points[j];
+      const d = haversine(anchor.lat, anchor.lng, peer.lat, peer.lng);
+      const tol = Math.min(80, Math.round(Math.max(anchor.accuracy, peer.accuracy) * 0.75));
+      if (d <= clusterRadius + tol) {
+        neighbors.push(peer);
+        distSum += d;
+      }
+    }
+    const isBetter =
+      neighbors.length > bestNeighbors.length ||
+      (neighbors.length === bestNeighbors.length && distSum < bestDistSum) ||
+      (neighbors.length === bestNeighbors.length && distSum === bestDistSum && anchor.accuracy < bestAnchorAcc);
+
+    if (isBetter) {
+      bestNeighbors = neighbors;
+      bestDistSum = distSum;
+      bestAnchorAcc = anchor.accuracy;
+    }
+  }
+
+  const minDominantSize = Math.max(2, Math.ceil(points.length * 0.5));
+  if (bestNeighbors.length < minDominantSize) {
+    return {
+      ...emptyResult,
+      totalWithGps: points.length,
+    };
+  }
+
+  // Tính tọa độ tâm cụm từ nhóm đông nhất (ưu tiên trọng số theo độ chính xác GPS)
+  let weightSum = 0;
+  let weightedLat = 0;
+  let weightedLng = 0;
+  bestNeighbors.forEach((p) => {
+    const w = 1 / Math.max(10, p.accuracy);
+    weightSum += w;
+    weightedLat += p.lat * w;
+    weightedLng += p.lng * w;
+  });
+
+  const centerLat = weightSum > 0 ? weightedLat / weightSum : bestNeighbors[0].lat;
+  const centerLng = weightSum > 0 ? weightedLng / weightSum : bestNeighbors[0].lng;
+
+  const distancesByStudentId: Record<string, number> = {};
+  const reasonsByStudentId: Record<string, string> = {};
+  const outlierIds: string[] = [];
+  let inlierCount = 0;
+
+  points.forEach((p) => {
+    const evalRes = evaluateIndoorFriendlyGeofence({
+      lat: p.lat,
+      lng: p.lng,
+      accuracy: p.accuracy,
+      classLat: centerLat,
+      classLng: centerLng,
+      classRadius: clusterRadius,
+    });
+    const distMeters = Math.round(evalRes.rawDistance);
+    distancesByStudentId[p.studentId] = distMeters;
+
+    if (evalRes.withinRadius) {
+      inlierCount += 1;
+    } else {
+      outlierIds.push(p.studentId);
+      reasonsByStudentId[p.studentId] =
+        `Đứng cách cụm lớp học trái buổi ~${distMeters}m (ngưỡng ${clusterRadius}m, sai số GPS ±${p.accuracy}m) — nghi điểm danh từ xa`;
+    }
+  });
+
+  return {
+    hasCluster: true,
+    centerLat,
+    centerLng,
+    clusterRadius,
+    totalWithGps: points.length,
+    inlierCount,
+    outlierIds,
+    distancesByStudentId,
+    reasonsByStudentId,
+  };
+}
+

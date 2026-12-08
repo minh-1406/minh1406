@@ -47,6 +47,8 @@ import {
   isExtraShiftScheduledForDate,
   getExtraShiftSubjectForDate,
   getWeekdayLabel,
+  getEffectiveExtraClusterRadius,
+  getDeviceLabel,
 } from '../utils/storage';
 import { Student, DayData, AttendanceStatus, SpecialCheckinRule, PhotoExifMetadata } from '../types';
 import {
@@ -57,6 +59,9 @@ import {
   syncGetDayData,
   syncAppendClassLog,
   syncSavePendingDevice,
+  syncVerifyStudentDevice,
+  syncCommitStudentDeviceBinding,
+  DeviceVerifyResult,
 } from '../utils/firestoreSync';
 import {
   getSafePhotoCaptureTime,
@@ -93,6 +98,21 @@ export const StudentView: React.FC<StudentViewProps> = ({
     msg: 'Sẵn sàng. Ứng dụng sẽ xin quyền truy cập vị trí khi bạn bấm điểm danh.',
   });
   const [isCheckingIn, setIsCheckingIn] = useState<boolean>(false);
+  const [deviceChangePrompt, setDeviceChangePrompt] = useState<{
+    lop: string;
+    studentId: string;
+    studentName: string;
+    fingerprint: string;
+    previousFingerprint: string;
+    previousDeviceLabel?: string;
+    boundAt?: number;
+    sent?: boolean;
+  } | null>(null);
+  const [deviceChangeReason, setDeviceChangeReason] = useState<string>('');
+  const [isSendingDeviceChange, setIsSendingDeviceChange] = useState<boolean>(false);
+  const [liveDeviceCheck, setLiveDeviceCheck] = useState<DeviceVerifyResult | null>(null);
+  const [isCheckingDevice, setIsCheckingDevice] = useState<boolean>(false);
+  const [showDeviceChangeForm, setShowDeviceChangeForm] = useState<boolean>(false);
 
   // Excuse state
   const [excuseDate, setExcuseDate] = useState<string>(localDateKey());
@@ -163,7 +183,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
     lateMinutes?: number;
   } => {
     const cfg = lop ? getClassConfig(lop) : null;
-    if (!cfg || cfg.lat === 0) {
+    const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+    if (!cfg || (effectiveMode === 'main' && cfg.lat === 0)) {
       return {
         allowed: false,
         isLateWindow: false,
@@ -172,7 +193,6 @@ export const StudentView: React.FC<StudentViewProps> = ({
       };
     }
 
-    const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
     const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
     const { startTime, endTime, lateMinutes, lateEndTime } = sessionWin;
 
@@ -327,7 +347,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     const cfg = getClassConfig(selectedLop);
-    if (!cfg || cfg.lat === 0) {
+    const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+    const isExtraMode = effectiveMode === 'extra';
+    if (!cfg || (!isExtraMode && cfg.lat === 0)) {
       setMonitorStatus({ type: 'err', msg: 'Lớp này chưa được giáo viên cấu hình vị trí GPS. Không thể điểm danh hộ!' });
       return;
     }
@@ -346,7 +368,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     setIsSubmittingMonitor(true);
     setMonitorStatus({
       type: 'wait',
-      msg: 'Đang đo đa điểm GPS/Wi-Fi của Ban Cán Sự để xác thực phạm vi lớp học (khử nhiễu tường chắn & thời tiết)...',
+      msg: isExtraMode
+        ? 'Đang đo đa điểm GPS/Wi-Fi của Ban Cán Sự tại điểm học trái buổi (tự động đối chiếu cụm lớp)...'
+        : 'Đang đo đa điểm GPS/Wi-Fi của Ban Cán Sự để xác thực phạm vi lớp học (khử nhiễu tường chắn & thời tiết)...',
     });
 
     try {
@@ -354,7 +378,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         targetAccuracyMeters: 20,
         maxSamples: 5,
         maxWaitMs: 6500,
-        targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius },
+        ...(isExtraMode ? {} : { targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius } }),
         onSample: (info) => {
           setMonitorStatus({
             type: 'wait',
@@ -376,23 +400,28 @@ export const StudentView: React.FC<StudentViewProps> = ({
       const lat = fix.lat;
       const lng = fix.lng;
       const accuracy = fix.accuracy;
-      const geofence = evaluateIndoorFriendlyGeofence({
-        lat,
-        lng,
-        accuracy,
-        classLat: cfg.lat,
-        classLng: cfg.lng,
-        classRadius: cfg.radius,
-      });
-      const distance = geofence.rawDistance;
+      const extraClusterRadius = getEffectiveExtraClusterRadius(cfg.radius);
+      let distance: number | undefined = undefined;
 
-      if (!geofence.withinRadius) {
-        setMonitorStatus({
-          type: 'err',
-          msg: `BCS đang ở cách vị trí lớp ${Math.round(distance)}m (sai số sóng ±${accuracy}m), nằm ngoài phạm vi cho phép (${cfg.radius}m). Điểm danh hộ bị từ chối!`,
+      if (!isExtraMode) {
+        const geofence = evaluateIndoorFriendlyGeofence({
+          lat,
+          lng,
+          accuracy,
+          classLat: cfg.lat,
+          classLng: cfg.lng,
+          classRadius: cfg.radius,
         });
-        setIsSubmittingMonitor(false);
-        return;
+        distance = geofence.rawDistance;
+
+        if (!geofence.withinRadius) {
+          setMonitorStatus({
+            type: 'err',
+            msg: `BCS đang ở cách vị trí lớp ${Math.round(distance)}m (sai số sóng ±${accuracy}m), nằm ngoài phạm vi cho phép (${cfg.radius}m). Điểm danh hộ bị từ chối!`,
+          });
+          setIsSubmittingMonitor(false);
+          return;
+        }
       }
 
       // Kiểm tra lại khung giờ & khóa sổ sau khi lấy xong GPS (tránh gửi vượt quá phút khóa)
@@ -406,7 +435,6 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
-      const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
       const today = localDateKey();
       const activeTodayKey = buildSessionDateKey(today, effectiveMode);
       const freshDay = getDayData(selectedLop, activeTodayKey);
@@ -474,10 +502,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
         submitTimeMs: submitNow,
         deviceLat: lat,
         deviceLng: lng,
-        deviceDistance: Math.round(distance),
-        classLat: cfg.lat,
-        classLng: cfg.lng,
-        classRadius: cfg.radius,
+        deviceDistance: distance !== undefined ? Math.round(distance) : 0,
+        classLat: isExtraMode ? lat : cfg.lat,
+        classLng: isExtraMode ? lng : cfg.lng,
+        classRadius: isExtraMode ? extraClusterRadius : cfg.radius,
       });
 
       // Đóng dấu tọa độ GPS + thời gian lên ảnh điểm danh hộ để xuất kèm định vị
@@ -485,7 +513,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         lat,
         lng,
         accuracy,
-        distance: Math.round(distance),
+        ...(distance !== undefined ? { distance: Math.round(distance) } : {}),
         lop: selectedLop,
         timeText: format24hDateTime(submitNow),
       });
@@ -499,22 +527,26 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       const finalProxyStatus: AttendanceStatus = postWinCheck.isLateWindow ? 'late' : 'present';
       const statusLabel = finalProxyStatus === 'late' ? 'Đi muộn' : 'Có mặt';
+      const distanceActionNote =
+        isExtraMode || distance === undefined
+          ? `Tự đối chiếu cụm lớp trái buổi (±${accuracy}m)`
+          : `Cách lớp ~${Math.round(distance)}m`;
 
       const proxyRecord = {
         name: targetStudent?.name || selectedProxyStudentId,
         status: finalProxyStatus,
         checkinSource: 'monitor_proxy' as const,
         checkinTime: submitNow,
-        distance: Math.round(distance),
+        ...(distance !== undefined ? { distance: Math.round(distance) } : {}),
         checkinLat: lat,
         checkinLng: lng,
         checkinAccuracy: accuracy,
         proxyLat: lat,
         proxyLng: lng,
         proxyAccuracy: accuracy,
-        proxyClassLat: cfg.lat,
-        proxyClassLng: cfg.lng,
-        proxyClassRadius: cfg.radius,
+        proxyClassLat: isExtraMode ? lat : cfg.lat,
+        proxyClassLng: isExtraMode ? lng : cfg.lng,
+        proxyClassRadius: isExtraMode ? extraClusterRadius : cfg.radius,
         proxyPhotoRawFingerprint: rawPhotoFp,
         proxyPhotoMetadata: auditedPhotoMeta,
         proxyPhoto: stampedProxyPhoto,
@@ -523,7 +555,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         excusePhotoCaptureTime: capTime,
         excuseSubmittedAt: submitNow,
         lastUpdatedByTeacherAt: submitNow,
-        lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Hệ thống ghi nhận ${statusLabel} (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m${auditTag})`,
+        lastUpdatedAction: `BCS điểm danh hộ (${targetStudent?.name}) - Hệ thống ghi nhận ${statusLabel} (GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} • ${distanceActionNote}${auditTag})`,
       };
 
       const txRes = await syncAtomicAttendanceUpdate({
@@ -545,7 +577,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
       setMonitorStatus({
         type: 'ok',
-        msg: `Đã điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId})! Hệ thống đã ghi nhận ngay trạng thái ${statusLabel.toUpperCase()} kèm thông tin EXIF & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • Cách lớp ~${Math.round(distance)}m).`,
+        msg: `Đã điểm danh hộ thành công cho ${targetStudent?.name} (${selectedProxyStudentId})! Hệ thống đã ghi nhận ngay trạng thái ${statusLabel.toUpperCase()} kèm thông tin EXIF & định vị GPS (${lat.toFixed(5)}, ${lng.toFixed(5)} • ${distanceActionNote}).`,
       });
 
       setMonitorPhotoFile(null);
@@ -647,15 +679,21 @@ export const StudentView: React.FC<StudentViewProps> = ({
           ? ' (Chính khóa - Ca sáng)'
           : ' (Chính khóa)';
 
-      if (cfg.lat === 0) {
+      const lateSegment =
+        sessionWin.lateMinutes > 0
+          ? `Điểm danh muộn: ${sessionWin.endTime} – ${sessionWin.lateEndTime} (+${sessionWin.lateMinutes} phút). Quá ${sessionWin.lateEndTime}`
+          : `Không áp dụng khung đi muộn. Quá ${sessionWin.endTime}`;
+
+      if (effectiveMode === 'extra') {
+        const extraClusterRadius = getEffectiveExtraClusterRadius(cfg.radius);
+        setWindowInfo(
+          `Khung giờ điểm danh đúng giờ${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. ${lateSegment} tự động xác nhận Vắng không phép. Học xa trường vẫn bấm 1 chạm bình thường — hệ thống tự động đối chiếu GPS theo cụm vị trí cả lớp (bán kính ${extraClusterRadius}m) và báo động nếu đứng từ xa.${startNotice}`
+        );
+      } else if (cfg.lat === 0) {
         setWindowInfo(
           `Khung giờ điểm danh${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
         );
       } else {
-        const lateSegment =
-          sessionWin.lateMinutes > 0
-            ? `Điểm danh muộn: ${sessionWin.endTime} – ${sessionWin.lateEndTime} (+${sessionWin.lateMinutes} phút). Quá ${sessionWin.lateEndTime}`
-            : `Không áp dụng khung đi muộn. Quá ${sessionWin.endTime}`;
         setWindowInfo(
           `Khung giờ điểm danh đúng giờ${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. ${lateSegment} tự động xác nhận Vắng không phép. Bán kính GPS ${cfg.radius}m áp dụng khi Học sinh tự điểm danh.${startNotice}`
         );
@@ -720,6 +758,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   useEffect(() => {
     updateInfoAndMatchStudent();
+    setDeviceChangePrompt(null);
+    setDeviceChangeReason('');
   }, [selectedLop, studentId, studentSessionMode]);
 
   useEffect(() => {
@@ -729,8 +769,14 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   useEffect(() => {
     const cleanId = studentId.trim();
-    if (!selectedLop || !cleanId) return;
-    const timer = setTimeout(() => {
+    if (!selectedLop || !cleanId) {
+      setLiveDeviceCheck(null);
+      setShowDeviceChangeForm(false);
+      return;
+    }
+    let cancelled = false;
+    setIsCheckingDevice(true);
+    const timer = setTimeout(async () => {
       syncStudentSelfCheckins(selectedLop, cleanId);
       if (isCurrentStudentMonitor) {
         const cfg = getClassConfig(selectedLop);
@@ -740,12 +786,101 @@ export const StudentView: React.FC<StudentViewProps> = ({
           syncGetDayData(selectedLop, buildSessionDateKey(today, 'extra'));
         }
       }
+      try {
+        const fp = getDeviceFingerprint();
+        const res = await syncVerifyStudentDevice({
+          lop: selectedLop,
+          studentId: cleanId,
+          fingerprint: fp,
+        });
+        if (cancelled) return;
+        setLiveDeviceCheck(res);
+        if (res.status === 'student_bound_other_device') {
+          const roster = getRoster(selectedLop);
+          const match = roster.find((s) => s.id.toLowerCase() === cleanId.toLowerCase());
+          const resolvedName = match?.name || studentName.trim() || cleanId;
+          setDeviceChangePrompt((prev) =>
+            prev &&
+            prev.lop === selectedLop &&
+            prev.studentId.toLowerCase() === cleanId.toLowerCase() &&
+            prev.fingerprint === fp
+              ? prev
+              : {
+                  lop: selectedLop,
+                  studentId: cleanId,
+                  studentName: resolvedName,
+                  fingerprint: fp,
+                  previousFingerprint: res.existingBinding.fingerprint,
+                  previousDeviceLabel:
+                    res.existingBinding.deviceLabel || 'Thiết bị gốc đã đăng ký',
+                  boundAt: res.existingBinding.boundAt,
+                  sent: false,
+                }
+          );
+        }
+      } finally {
+        if (!cancelled) setIsCheckingDevice(false);
+      }
     }, 350);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [selectedLop, studentId, isCurrentStudentMonitor]);
+
+  const handleRequestDeviceChange = async () => {
+    const cleanId = studentId.trim();
+    if (!selectedLop || !cleanId || isSendingDeviceChange) return;
+    const fp = getDeviceFingerprint();
+    const targetPrompt = deviceChangePrompt || {
+      lop: selectedLop,
+      studentId: cleanId,
+      studentName: studentName.trim() || cleanId,
+      fingerprint: fp,
+      previousFingerprint:
+        liveDeviceCheck?.status === 'student_bound_other_device'
+          ? liveDeviceCheck.existingBinding.fingerprint
+          : '',
+      previousDeviceLabel:
+        liveDeviceCheck?.status === 'student_bound_other_device'
+          ? liveDeviceCheck.existingBinding.deviceLabel
+          : undefined,
+      boundAt:
+        liveDeviceCheck?.status === 'student_bound_other_device'
+          ? liveDeviceCheck.existingBinding.boundAt
+          : undefined,
+      sent: false,
+    };
+    if (targetPrompt.sent) return;
+    setIsSendingDeviceChange(true);
+    try {
+      const reqId = `${lopSlug(targetPrompt.lop)}_${targetPrompt.studentId
+        .trim()
+        .toLowerCase()}_${targetPrompt.fingerprint}`;
+      await syncSavePendingDevice({
+        id: reqId,
+        lop: targetPrompt.lop,
+        studentId: targetPrompt.studentId,
+        studentName: targetPrompt.studentName,
+        fingerprint: targetPrompt.fingerprint,
+        deviceLabel: getDeviceLabel(),
+        previousFingerprint: targetPrompt.previousFingerprint,
+        reason: deviceChangeReason.trim() || 'Đổi điện thoại / Lỡ xóa dữ liệu trình duyệt',
+        requestedAt: Date.now(),
+      });
+      setDeviceChangePrompt({ ...targetPrompt, sent: true });
+      setCheckinStatus({
+        type: 'flag',
+        msg: `Đã gửi yêu cầu đổi thiết bị cho GVCN lớp ${targetPrompt.lop}. Sau khi GVCN bấm "Duyệt đổi máy", máy cũ sẽ tự hủy và bạn chỉ cần bấm Điểm danh lại.`,
+      });
+    } finally {
+      setIsSendingDeviceChange(false);
+    }
+  };
 
     // Handle Check-in
   const handleCheckin = async () => {
+    setDeviceChangePrompt(null);
     const cleanId = studentId.trim();
     const cleanName = studentName.trim();
 
@@ -758,7 +893,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     }
 
     const cfg = getClassConfig(selectedLop);
-    if (!cfg || cfg.lat === 0) {
+    const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
+    const isExtraMode = effectiveMode === 'extra';
+    if (!cfg || (!isExtraMode && cfg.lat === 0)) {
       setCheckinStatus({
         type: 'err',
         msg: 'Lớp này chưa được giáo viên cấu hình điểm danh.',
@@ -766,7 +903,6 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
     const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
     const { startTime, endTime, lateMinutes, lateEndTime } = sessionWin;
 
@@ -853,7 +989,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     setIsCheckingIn(true);
     setCheckinStatus({
       type: 'wait',
-      msg: 'Đang đo đa điểm GPS/Wi-Fi để xác định vị trí chính xác (khử nhiễu tường chắn & thời tiết)...',
+      msg: isExtraMode
+        ? 'Đang đo đa điểm GPS/Wi-Fi tại điểm học trái buổi (hệ thống tự đối chiếu theo cụm vị trí cả lớp)...'
+        : 'Đang đo đa điểm GPS/Wi-Fi để xác định vị trí chính xác (khử nhiễu tường chắn & thời tiết)...',
     });
 
     try {
@@ -861,7 +999,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         targetAccuracyMeters: 20,
         maxSamples: 5,
         maxWaitMs: 6500,
-        targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius },
+        ...(isExtraMode ? {} : { targetCenter: { lat: cfg.lat, lng: cfg.lng, radius: cfg.radius } }),
         onSample: (info) => {
           setCheckinStatus({
             type: 'wait',
@@ -883,25 +1021,32 @@ export const StudentView: React.FC<StudentViewProps> = ({
       const lat = fix.lat;
       const lng = fix.lng;
       const accuracy = fix.accuracy;
-      const geofence = evaluateIndoorFriendlyGeofence({
-        lat,
-        lng,
-        accuracy,
-        classLat: cfg.lat,
-        classLng: cfg.lng,
-        classRadius: cfg.radius,
-      });
-      const distance = geofence.rawDistance;
+      const extraClusterRadius = getEffectiveExtraClusterRadius(cfg.radius);
+      let distance: number | undefined = undefined;
+      let usedIndoorCompensation = false;
 
-      if (!geofence.withinRadius) {
-        setCheckinStatus({
-          type: 'err',
-          msg: `Bạn đang cách vị trí lớp ${Math.round(
-            distance
-          )}m (sai số sóng ±${accuracy}m), ngoài phạm vi cho phép (${cfg.radius}m).`,
+      if (!isExtraMode) {
+        const geofence = evaluateIndoorFriendlyGeofence({
+          lat,
+          lng,
+          accuracy,
+          classLat: cfg.lat,
+          classLng: cfg.lng,
+          classRadius: cfg.radius,
         });
-        setIsCheckingIn(false);
-        return;
+        distance = geofence.rawDistance;
+        usedIndoorCompensation = geofence.usedIndoorCompensation;
+
+        if (!geofence.withinRadius) {
+          setCheckinStatus({
+            type: 'err',
+            msg: `Bạn đang cách vị trí lớp ${Math.round(
+              distance
+            )}m (sai số sóng ±${accuracy}m), ngoài phạm vi cho phép (${cfg.radius}m).`,
+          });
+          setIsCheckingIn(false);
+          return;
+        }
       }
 
       // Device fingerprint detection (tách riêng theo từng buổi học: chính khóa vs trái buổi)
@@ -920,7 +1065,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
           status: 'absent' as AttendanceStatus,
           checkinSource: 'gps' as const,
           checkinTime: Date.now(),
-          distance,
+          ...(distance !== undefined ? { distance } : {}),
+          checkinLat: lat,
+          checkinLng: lng,
+          checkinAccuracy: accuracy,
           flagged: true,
           flagReason: `Thiết bị này vừa dùng để điểm danh cho học sinh ${prevStudentId} hôm nay — Gian lận điểm danh hộ`,
           isLockedAbsent: true,
@@ -947,39 +1095,58 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
-      let flagged = false;
-      let flagReason = '';
+      // Kiểm tra khóa cố định 2 chiều 1 máy ↔ 1 học sinh trên máy chủ (thay thế hoàn toàn cơ chế 5 thiết bị cũ)
+      setCheckinStatus({
+        type: 'wait',
+        msg: 'Đang xác thực khóa thiết bị cố định (1 máy – 1 học sinh)...',
+      });
+      const deviceCheck = await syncVerifyStudentDevice({
+        lop: selectedLop,
+        studentId: cleanId,
+        fingerprint: fp,
+      });
 
-      const historyKey = `deviceHistory:${cleanId}`;
-      const history = sGet<string[]>(historyKey, []);
+      if (deviceCheck.status === 'device_owned_by_other') {
+        const otherLopNote =
+          deviceCheck.ownerLop && deviceCheck.ownerLop !== selectedLop
+            ? ` - Lớp ${deviceCheck.ownerLop}`
+            : '';
+        syncAppendClassLog(selectedLop, {
+          actorRole: 'student',
+          actorName: cleanName || cleanId,
+          actorId: cleanId,
+          actionTitle: `CHẶN DÙNG MÁY HỌC SINH KHÁC: ${cleanName || cleanId} (${cleanId})`,
+          details: `Thiết bị này đã khóa cố định cho học sinh ${deviceCheck.ownerStudentName} (${deviceCheck.ownerStudentId}${otherLopNote}). Hệ thống đã từ chối điểm danh theo quy định 1 máy – 1 học sinh.`,
+        });
+        setCheckinStatus({
+          type: 'err',
+          msg: `⛔ THIẾT BỊ ĐÃ KHÓA CHO HỌC SINH KHÁC: Điện thoại này đã được khóa cố định cho học sinh ${deviceCheck.ownerStudentName} (${deviceCheck.ownerStudentId}${otherLopNote}). Theo quy định 1 máy – 1 học sinh, không thể dùng máy này để điểm danh cho ${cleanName || cleanId} (kể cả sang ngày hôm sau). Nếu cần đổi máy, hãy nhờ GVCN gỡ khóa trước!`,
+        });
+        setIsCheckingIn(false);
+        return;
+      }
 
-      if (!history.includes(fp)) {
-        // Check if already approved by GVCN in local or storage cache
-        const approvedKey = `approvedDevice:${cleanId}:${fp}`;
-        const isApproved = sGet<boolean>(approvedKey, false);
-
-        if (history.length >= 5 && !isApproved) {
-          // Check remote/local pending list
-          const reqId = `${cleanId}_${fp}`;
-          await syncSavePendingDevice({
-            id: reqId,
-            studentId: cleanId,
-            studentName: cleanName || cleanId,
-            fingerprint: fp,
-            requestedAt: Date.now(),
-          });
-
-          setCheckinStatus({
-            type: 'err',
-            msg: `⚠️ YÊU CẦU PHÊ DUYỆT THIẾT BỊ MỚI: Bạn đã vượt quá 5 thiết bị cá nhân. Hệ thống đã gửi yêu cầu phê duyệt thiết bị này cho Giáo viên chủ nhiệm (GVCN). Vui lòng chờ GVCN duyệt để tiếp tục điểm danh!`,
-          });
-          setIsCheckingIn(false);
-          return;
-        }
-        flagged = true;
-        flagReason = 'Học sinh điểm danh từ một thiết bị mới (Trong ngưỡng 5 thiết bị an toàn).';
-        history.push(fp);
-        sSet(historyKey, history);
+      if (deviceCheck.status === 'student_bound_other_device') {
+        const prevLabel = deviceCheck.existingBinding.deviceLabel || 'Thiết bị gốc đã đăng ký';
+        const boundAtText = deviceCheck.existingBinding.boundAt
+          ? format24hDateTime(deviceCheck.existingBinding.boundAt)
+          : '';
+        setDeviceChangePrompt({
+          lop: selectedLop,
+          studentId: cleanId,
+          studentName: cleanName || cleanId,
+          fingerprint: fp,
+          previousFingerprint: deviceCheck.existingBinding.fingerprint,
+          previousDeviceLabel: prevLabel,
+          boundAt: deviceCheck.existingBinding.boundAt,
+          sent: false,
+        });
+        setCheckinStatus({
+          type: 'err',
+          msg: `🔒 TÀI KHOẢN ĐÃ KHÓA VỚI MÁY GỐC: Học sinh ${cleanName || cleanId} (${cleanId}) đã khóa điểm danh trên thiết bị "${prevLabel}"${boundAtText ? ` từ ${boundAtText}` : ''}. Không thể điểm danh bằng điện thoại khác, trình duyệt khác hoặc tab ẩn danh! Nếu bạn thực sự đổi máy hoặc lỡ xóa trình duyệt, hãy bấm nút "Gửi yêu cầu đổi máy cho GVCN" bên dưới.`,
+        });
+        setIsCheckingIn(false);
+        return;
       }
 
       const freshNowTime = localTimeKey();
@@ -997,12 +1164,12 @@ export const StudentView: React.FC<StudentViewProps> = ({
           status: attStatus,
           checkinSource: 'gps',
           checkinTime: checkinTs,
-          distance,
+          ...(distance !== undefined ? { distance } : {}),
           checkinLat: lat,
           checkinLng: lng,
           checkinAccuracy: accuracy,
-          flagged,
-          flagReason,
+          flagged: false,
+          flagReason: '',
         },
       });
 
@@ -1015,36 +1182,59 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
+      // Tự động khóa cố định 1 máy ↔ 1 học sinh ngay ở lần điểm danh hợp lệ đầu tiên
+      let firstBindNote = '';
+      if (deviceCheck.status === 'first_bind') {
+        const label = getDeviceLabel();
+        await syncCommitStudentDeviceBinding({
+          lop: selectedLop,
+          studentId: cleanId,
+          studentName: cleanName || cleanId,
+          fingerprint: fp,
+          deviceLabel: label,
+        });
+        setLiveDeviceCheck({
+          ok: true,
+          status: 'matched',
+          binding: {
+            lop: selectedLop,
+            studentId: cleanId,
+            studentName: cleanName || cleanId,
+            fingerprint: fp,
+            deviceLabel: label,
+            boundAt: checkinTs,
+            lastSeenAt: checkinTs,
+            changeCount: 0,
+            approvedByTeacher: false,
+          },
+        });
+        firstBindNote =
+          ' 🔒 Đã tự động khóa cố định thiết bị này với tài khoản của bạn (1 máy – 1 học sinh).';
+      }
+
       deviceUsage[fp] = cleanId;
       sSet(deviceUsageKey, deviceUsage);
 
       const supersedeNote = txRes.supersededProxy
         ? ' (Hệ thống đã tự động ưu tiên lượt tự điểm danh GPS của bạn thay cho lượt BCS điểm danh hộ gửi cùng lúc.)'
         : '';
-      const indoorCompensationNote = geofence.usedIndoorCompensation
+      const indoorCompensationNote = usedIndoorCompensation
         ? ` (Đã tự động bù sai số sóng trong nhà ±${accuracy}m)`
         : '';
+      const locationNote =
+        isExtraMode || distance === undefined
+          ? `Đã lưu tọa độ GPS (±${accuracy}m) để tự động đối chiếu theo cụm vị trí cả lớp (ngưỡng ${extraClusterRadius}m).`
+          : `Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`;
 
-      if (flagged) {
-        setCheckinStatus({
-          type: 'flag',
-          msg:
-            (isLate
-              ? `Đã ghi nhận ĐI MUỘN (${sessionWin.sessionLabel}, quá giờ ${endTime}), cần giáo viên xác minh: ${flagReason}`
-              : `Đã ghi nhận điểm danh CÓ MẶT ĐÚNG GIỜ (${sessionWin.sessionLabel}), cần giáo viên xác minh: ${flagReason}`) +
-            indoorCompensationNote +
-            supersedeNote,
-        });
-      } else {
-        setCheckinStatus({
-          type: 'ok',
-          msg:
-            (isLate
-              ? `Điểm danh ${sessionWin.sessionLabel} thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`
-              : `Điểm danh CÓ MẶT ĐÚNG GIỜ (${sessionWin.sessionLabel}) thành công lúc ${fmtTime(checkinTs)}. Cách lớp ${Math.round(distance)}m${indoorCompensationNote}.`) +
-            supersedeNote,
-        });
-      }
+      setCheckinStatus({
+        type: 'ok',
+        msg:
+          (isLate
+            ? `Điểm danh ${sessionWin.sessionLabel} thành công lúc ${fmtTime(checkinTs)}. Do quá giờ kết thúc (${endTime}), bạn bị ghi nhận ĐI MUỘN (khung giờ cho phép +${lateMinutes} phút đến ${lateEndTime}). ${locationNote}`
+            : `Điểm danh CÓ MẶT ĐÚNG GIỜ (${sessionWin.sessionLabel}) thành công lúc ${fmtTime(checkinTs)}. ${locationNote}`) +
+          firstBindNote +
+          supersedeNote,
+      });
     } catch (e: any) {
       setCheckinStatus({
         type: 'err',
@@ -1429,6 +1619,139 @@ export const StudentView: React.FC<StudentViewProps> = ({
             />
           </div>
         </div>
+
+        {/* Trạng thái khóa thiết bị 1 máy – 1 học sinh & nút Xin đổi thiết bị điểm danh mọi lúc */}
+        {selectedLop && studentId.trim() && (
+          <div className="mt-4 pt-3.5 border-t border-[#D7DCCB]">
+            {isCheckingDevice ? (
+              <div className="text-xs text-[#5B6A61] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 animate-spin" />
+                <span>Đang kiểm tra trạng thái khóa thiết bị (1 máy – 1 học sinh)...</span>
+              </div>
+            ) : liveDeviceCheck?.status === 'matched' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#E1EEE8]/80 border border-[#3E7C6B]/30 rounded-xl px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-[#1F3B32]">
+                  <Lock className="w-4 h-4 text-[#245346] shrink-0" />
+                  <span>
+                    <b>Thiết bị chính chủ:</b> Đã khóa cố định trên{' '}
+                    <b>{liveDeviceCheck.binding.deviceLabel || getDeviceLabel()}</b> (từ{' '}
+                    {format24hDateTime(liveDeviceCheck.binding.boundAt)}).
+                  </span>
+                </div>
+                <span className="text-[11px] font-bold text-[#245346] bg-white/80 px-2 py-0.5 rounded border border-[#3E7C6B]/30">
+                  ✓ 1 máy – 1 học sinh
+                </span>
+              </div>
+            ) : liveDeviceCheck?.status === 'student_bound_other_device' ? (
+              <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-300 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      Mã học sinh này đang khóa trên máy gốc:{' '}
+                      <span className="underline">
+                        {liveDeviceCheck.existingBinding.deviceLabel || 'Thiết bị đã đăng ký'}
+                      </span>
+                    </span>
+                  </div>
+                  {!showDeviceChangeForm && !deviceChangePrompt?.sent && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDeviceChangeForm(true)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] transition-colors cursor-pointer shrink-0 shadow-2xs"
+                    >
+                      📲 Xin đổi sang thiết bị này
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-amber-900 leading-relaxed">
+                  Bạn đang mở trên thiết bị/trình duyệt mới (<b>{getDeviceLabel()}</b>). Nếu bạn mới đổi điện thoại, hỏng máy hoặc lỡ xóa dữ liệu trình duyệt, hãy gửi yêu cầu bên dưới (kể cả khi chưa đến giờ điểm danh) để GVCN bấm duyệt đổi máy:
+                </p>
+                {(showDeviceChangeForm || deviceChangePrompt) && (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-0.5">
+                    <input
+                      type="text"
+                      disabled={Boolean(deviceChangePrompt?.sent) || isSendingDeviceChange}
+                      value={deviceChangeReason}
+                      onChange={(e) => setDeviceChangeReason(e.target.value)}
+                      placeholder="Nhập lý do (VD: Em mới đổi điện thoại / Lỡ xóa trình duyệt...)"
+                      className="flex-1 bg-white border border-amber-300 rounded-lg px-3 py-2 text-xs text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      disabled={Boolean(deviceChangePrompt?.sent) || isSendingDeviceChange}
+                      onClick={handleRequestDeviceChange}
+                      className="px-4 py-2 rounded-lg text-xs font-bold bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {deviceChangePrompt?.sent
+                        ? '✓ Đã gửi yêu cầu cho GVCN'
+                        : isSendingDeviceChange
+                        ? 'Đang gửi...'
+                        : '📲 Gửi yêu cầu đổi máy cho GVCN'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : liveDeviceCheck?.status === 'device_owned_by_other' ? (
+              <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-xs text-red-900 space-y-1">
+                <div className="font-extrabold flex items-center gap-1.5 text-red-950">
+                  <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>
+                    ⛔ Thiết bị này đã khóa cố định cho học sinh {liveDeviceCheck.ownerStudentName}{' '}
+                    ({liveDeviceCheck.ownerStudentId}
+                    {liveDeviceCheck.ownerLop !== selectedLop
+                      ? ` - Lớp ${liveDeviceCheck.ownerLop}`
+                      : ''}
+                    )
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  Theo quy định 1 máy – 1 học sinh, không thể dùng điện thoại này để điểm danh cho học sinh khác (kể cả sang ngày hôm sau). Nếu cần chuyển nhượng máy, chủ cũ phải nhờ GVCN bấm <b>Gỡ máy</b> trước.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EEF1E7] border border-[#D7DCCB] rounded-xl px-3.5 py-2.5 text-xs text-[#1B241F]">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-[#3E7C6B] shrink-0" />
+                  <span>
+                    <b>Chưa khóa thiết bị:</b> Lần bấm điểm danh hợp lệ đầu tiên sẽ tự động khóa cố định máy này (<b>{getDeviceLabel()}</b>) với mã học sinh <b>{studentId.trim()}</b>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDeviceChangeForm((v) => !v)}
+                  className="text-[11px] font-bold text-[#245346] hover:underline cursor-pointer shrink-0"
+                >
+                  {showDeviceChangeForm ? 'Ẩn đăng ký máy' : '📲 Gửi đăng ký máy trước cho GVCN'}
+                </button>
+                {showDeviceChangeForm && (
+                  <div className="w-full pt-2 mt-1 border-t border-[#D7DCCB] flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      disabled={Boolean(deviceChangePrompt?.sent) || isSendingDeviceChange}
+                      value={deviceChangeReason}
+                      onChange={(e) => setDeviceChangeReason(e.target.value)}
+                      placeholder="Ghi chú gửi GVCN (VD: Em đăng ký máy mới trước giờ học...)"
+                      className="flex-1 bg-white border border-[#D7DCCB] rounded-lg px-3 py-2 text-xs text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-[#3E7C6B] disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      disabled={Boolean(deviceChangePrompt?.sent) || isSendingDeviceChange}
+                      onClick={handleRequestDeviceChange}
+                      className="px-4 py-2 rounded-lg text-xs font-bold bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {deviceChangePrompt?.sent
+                        ? '✓ Đã gửi cho GVCN'
+                        : isSendingDeviceChange
+                        ? 'Đang gửi...'
+                        : '📲 Gửi yêu cầu cho GVCN'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Card 2: Điểm danh hôm nay */}
@@ -1728,6 +2051,40 @@ export const StudentView: React.FC<StudentViewProps> = ({
             <span>{checkinStatus.msg}</span>
           </div>
         </div>
+
+        {deviceChangePrompt && (
+          <div className="mt-3 p-3.5 rounded-xl bg-amber-50 border-2 border-amber-300 space-y-2.5">
+            <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>Yêu cầu GVCN duyệt chuyển sang thiết bị mới (hủy khóa máy cũ)</span>
+            </div>
+            <p className="text-[11px] text-amber-900 leading-relaxed">
+              Nếu bạn mới đổi điện thoại, sửa máy hoặc lỡ xóa dữ liệu trình duyệt (không phải mượn máy bạn), hãy nhập lý do ngắn và bấm gửi yêu cầu cho GVCN duyệt:
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                disabled={deviceChangePrompt.sent || isSendingDeviceChange}
+                value={deviceChangeReason}
+                onChange={(e) => setDeviceChangeReason(e.target.value)}
+                placeholder="VD: Em mới đổi điện thoại / Lỡ xóa dữ liệu Safari..."
+                className="flex-1 bg-white border border-amber-300 rounded-lg px-3 py-2 text-xs text-[#1B241F] focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+              />
+              <button
+                type="button"
+                disabled={deviceChangePrompt.sent || isSendingDeviceChange}
+                onClick={handleRequestDeviceChange}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {deviceChangePrompt.sent
+                  ? '✓ Đã gửi yêu cầu cho GVCN'
+                  : isSendingDeviceChange
+                  ? 'Đang gửi...'
+                  : '📲 Gửi yêu cầu đổi máy cho GVCN'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Cảnh báo nợ đơn (nếu học sinh có đơn nợ chưa bổ sung ảnh) */}

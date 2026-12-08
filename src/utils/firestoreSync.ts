@@ -32,6 +32,8 @@ import {
   AttendanceShift,
   SchoolShiftSchedules,
   SchoolAttendanceStart,
+  SchoolDefaultGps,
+  StudentDeviceBinding,
 } from '../types';
 import {
   ROSTER_LIST_KEY,
@@ -57,6 +59,9 @@ import {
   normalizeSchoolAttendanceStart,
   isBeforeSchoolAttendanceStart,
   buildClassConfigForShift,
+  setSchoolDefaultGps,
+  normalizeSchoolDefaultGps,
+  buildClassConfigWithGps,
   fmtDateVN,
   localDateKey,
   localTimeKey,
@@ -65,6 +70,8 @@ import {
   setPeriodReportConfirmation,
   isExtraSessionDateKey,
   getEffectiveSessionConfig,
+  getClassDeviceBindings,
+  setClassDeviceBindings,
 } from './storage';
 
 const READ_SYNC_TTL_MS = 20_000;
@@ -204,6 +211,8 @@ function getSchoolCollections(customSchoolId?: string) {
     pinsCol: collection(dbLite, `school_${schoolId}_pins`),
     specialRulesCol: collection(dbLite, `school_${schoolId}_special_rules`),
     pendingDevicesCol: collection(dbLite, `school_${schoolId}_pending_devices`),
+    studentDevicesCol: collection(dbLite, `school_${schoolId}_student_devices`),
+    deviceOwnersCol: collection(dbLite, `school_${schoolId}_device_owners`),
   };
 }
 
@@ -321,6 +330,9 @@ export async function syncSchoolSecuritySettings(force = false): Promise<void> {
           }
           if (secData?.attendanceStart) {
             setSchoolAttendanceStart(secData.attendanceStart as SchoolAttendanceStart);
+          }
+          if (secData?.defaultGps !== undefined) {
+            setSchoolDefaultGps(normalizeSchoolDefaultGps(secData.defaultGps as SchoolDefaultGps));
           }
         } else {
           await setDoc(
@@ -775,6 +787,12 @@ export async function syncSavePendingDevice(req: PendingDeviceRequest): Promise<
 /**
  * Delete a pending device request (approve or reject)
  */
+function dispatchStorageUpdated(key?: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('app_storage_updated', { detail: { key } }));
+  }
+}
+
 export async function syncDeletePendingDevice(id: string): Promise<void> {
   try {
     const cols = getSchoolCollections();
@@ -782,8 +800,395 @@ export async function syncDeletePendingDevice(id: string): Promise<void> {
     const list = sGet<PendingDeviceRequest[]>('pendingDevices', []);
     const filtered = list.filter((r) => r.id !== id);
     sSet('pendingDevices', filtered);
+    dispatchStorageUpdated('pendingDevices');
   } catch (e) {
     logFirestoreIssue('Error deleting pending device request', e);
+  }
+}
+
+function safeStudentDeviceDocId(lop: string, studentId: string): string {
+  const safeId = encodeURIComponent(studentId.trim().toLowerCase()).replace(/\./g, '%2E');
+  return `${lopSlug(lop)}__${safeId}`;
+}
+
+function safeDeviceOwnerDocId(fingerprint: string): string {
+  const cleanFp = encodeURIComponent(fingerprint.trim()).replace(/\./g, '%2E');
+  return `fp_${cleanFp}`;
+}
+
+interface DeviceOwnerRecord {
+  fingerprint: string;
+  lop: string;
+  studentId: string;
+  studentName: string;
+  boundAt: number;
+  lastSeenAt: number;
+}
+
+export type DeviceVerifyResult =
+  | { ok: true; status: 'matched'; binding: StudentDeviceBinding }
+  | { ok: true; status: 'first_bind' }
+  | {
+      ok: false;
+      status: 'device_owned_by_other';
+      ownerLop: string;
+      ownerStudentId: string;
+      ownerStudentName: string;
+    }
+  | {
+      ok: false;
+      status: 'student_bound_other_device';
+      existingBinding: StudentDeviceBinding;
+    };
+
+/**
+ * Kiểm tra khóa 2 chiều 1 máy ↔ 1 học sinh trên Firestore (chỉ tốn 2 lần đọc doc đơn):
+ * - Chiều 1: Học sinh đã khóa với máy gốc khác → chặn (chống mượn máy / tab ẩn danh / đổi trình duyệt)
+ * - Chiều 2: Thiết bị hiện tại đang khóa cho học sinh khác → chặn (chống hôm nay của A, hôm sau bấm cho B)
+ */
+export async function syncVerifyStudentDevice(params: {
+  lop: string;
+  studentId: string;
+  fingerprint: string;
+}): Promise<DeviceVerifyResult> {
+  const { lop, studentId, fingerprint } = params;
+  const cleanId = studentId.trim();
+  const cleanIdLower = cleanId.toLowerCase();
+  const studentDocId = safeStudentDeviceDocId(lop, cleanId);
+  const deviceDocId = safeDeviceOwnerDocId(fingerprint);
+  const localBindingKey = `studentDeviceBinding:${studentDocId}`;
+  const localOwnerKey = `deviceOwner:${deviceDocId}`;
+
+  const evaluatePair = (
+    studentBinding: StudentDeviceBinding | null,
+    deviceOwner: DeviceOwnerRecord | null
+  ): DeviceVerifyResult => {
+    // Chiều 2: Máy này đang thuộc về học sinh KHÁC
+    if (
+      deviceOwner &&
+      (deviceOwner.lop !== lop || deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
+    ) {
+      return {
+        ok: false,
+        status: 'device_owned_by_other',
+        ownerLop: deviceOwner.lop,
+        ownerStudentId: deviceOwner.studentId,
+        ownerStudentName: deviceOwner.studentName || deviceOwner.studentId,
+      };
+    }
+
+    // Chiều 1: Học sinh này đã khóa cố định với máy gốc khác
+    if (studentBinding && studentBinding.fingerprint && studentBinding.fingerprint !== fingerprint) {
+      return {
+        ok: false,
+        status: 'student_bound_other_device',
+        existingBinding: studentBinding,
+      };
+    }
+
+    if (studentBinding && studentBinding.fingerprint === fingerprint) {
+      return { ok: true, status: 'matched', binding: studentBinding };
+    }
+
+    return { ok: true, status: 'first_bind' };
+  };
+
+  if (Date.now() < quotaCooldownUntil) {
+    const cachedBinding = sGet<StudentDeviceBinding | null>(localBindingKey, null);
+    const cachedOwner = sGet<DeviceOwnerRecord | null>(localOwnerKey, null);
+    return evaluatePair(cachedBinding, cachedOwner);
+  }
+
+  try {
+    const cols = getSchoolCollections();
+    const [studentSnap, ownerSnap] = await Promise.all([
+      getDoc(doc(cols.studentDevicesCol, studentDocId)),
+      getDoc(doc(cols.deviceOwnersCol, deviceDocId)),
+    ]);
+
+    const studentBinding = studentSnap.exists()
+      ? (studentSnap.data() as StudentDeviceBinding)
+      : null;
+    let deviceOwner = ownerSnap.exists() ? (ownerSnap.data() as DeviceOwnerRecord) : null;
+
+    // Xác minh pointer deviceOwner không bị cũ nếu chủ cũ đã được GVCN gỡ/đổi máy
+    if (
+      deviceOwner &&
+      (deviceOwner.lop !== lop || deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
+    ) {
+      try {
+        const ownerStudentDocId = safeStudentDeviceDocId(deviceOwner.lop, deviceOwner.studentId);
+        const ownerStudentSnap = await getDoc(doc(cols.studentDevicesCol, ownerStudentDocId));
+        const ownerStudentBinding = ownerStudentSnap.exists()
+          ? (ownerStudentSnap.data() as StudentDeviceBinding)
+          : null;
+        if (!ownerStudentBinding || ownerStudentBinding.fingerprint !== fingerprint) {
+          // Pointer cũ còn sót — tự dọn để tránh khóa nhầm
+          deviceOwner = null;
+          deleteDoc(doc(cols.deviceOwnersCol, deviceDocId)).catch(() => {});
+        }
+      } catch {
+        // Giữ nguyên deviceOwner để đảm bảo an toàn
+      }
+    }
+
+    // Cập nhật cache local
+    if (studentBinding) sSet(localBindingKey, studentBinding);
+    if (deviceOwner) sSet(localOwnerKey, deviceOwner);
+
+    return evaluatePair(studentBinding, deviceOwner);
+  } catch (e) {
+    logFirestoreIssue('Error verifying 1-1 student device binding', e);
+    const cachedBinding = sGet<StudentDeviceBinding | null>(localBindingKey, null);
+    const cachedOwner = sGet<DeviceOwnerRecord | null>(localOwnerKey, null);
+    return evaluatePair(cachedBinding, cachedOwner);
+  }
+}
+
+/**
+ * Lưu cố định liên kết 1 máy ↔ 1 học sinh sau lần điểm danh hợp lệ đầu tiên
+ */
+export async function syncCommitStudentDeviceBinding(params: {
+  lop: string;
+  studentId: string;
+  studentName: string;
+  fingerprint: string;
+  deviceLabel?: string;
+}): Promise<void> {
+  const { lop, studentId, studentName, fingerprint, deviceLabel } = params;
+  const cleanId = studentId.trim();
+  const now = Date.now();
+  const studentDocId = safeStudentDeviceDocId(lop, cleanId);
+  const deviceDocId = safeDeviceOwnerDocId(fingerprint);
+
+  const binding: StudentDeviceBinding = {
+    lop,
+    studentId: cleanId,
+    studentName: studentName.trim() || cleanId,
+    fingerprint,
+    deviceLabel: deviceLabel || 'Thiết bị web',
+    boundAt: now,
+    lastSeenAt: now,
+    changeCount: 0,
+    approvedByTeacher: false,
+  };
+
+  const ownerRec: DeviceOwnerRecord = {
+    fingerprint,
+    lop,
+    studentId: cleanId,
+    studentName: studentName.trim() || cleanId,
+    boundAt: now,
+    lastSeenAt: now,
+  };
+
+  sSet(`studentDeviceBinding:${studentDocId}`, binding);
+  sSet(`deviceOwner:${deviceDocId}`, ownerRec);
+
+  const classMap = getClassDeviceBindings(lop);
+  classMap[cleanId.toLowerCase()] = binding;
+  setClassDeviceBindings(lop, classMap);
+
+  try {
+    const cols = getSchoolCollections();
+    const batch = writeBatch(dbLite);
+    batch.set(doc(cols.studentDevicesCol, studentDocId), binding);
+    batch.set(doc(cols.deviceOwnersCol, deviceDocId), ownerRec);
+    await batch.commit();
+  } catch (e) {
+    logFirestoreIssue('Error committing 1-1 student device binding', e);
+  }
+}
+
+/**
+ * Tải danh sách thiết bị đã khóa của 1 lớp (cho giao diện GVCN)
+ */
+export async function syncGetClassDeviceBindings(
+  lop: string
+): Promise<Record<string, StudentDeviceBinding>> {
+  if (!lop) return {};
+  if (Date.now() < quotaCooldownUntil) {
+    return getClassDeviceBindings(lop);
+  }
+  try {
+    const cols = getSchoolCollections();
+    const q = query(cols.studentDevicesCol, where('lop', '==', lop));
+    const snap = await getDocs(q);
+    const map: Record<string, StudentDeviceBinding> = {};
+    snap.forEach((d) => {
+      const data = d.data() as StudentDeviceBinding;
+      if (data?.studentId) {
+        map[data.studentId.trim().toLowerCase()] = data;
+      }
+    });
+    setClassDeviceBindings(lop, map);
+    return map;
+  } catch (e) {
+    logFirestoreIssue('Error fetching class device bindings', e);
+    return getClassDeviceBindings(lop);
+  }
+}
+
+/**
+ * GVCN duyệt yêu cầu đổi máy: chuyển khóa sang máy mới & tự động hủy hiệu lực máy cũ
+ */
+export async function syncApproveDeviceChange(
+  req: PendingDeviceRequest,
+  fallbackLop?: string
+): Promise<{ ok: boolean; message?: string }> {
+  const lop = (req.lop || fallbackLop || '').trim();
+  const cleanId = req.studentId.trim();
+  const cleanIdLower = cleanId.toLowerCase();
+  if (!lop || !cleanId || !req.fingerprint) {
+    return { ok: false, message: 'Thiếu thông tin lớp hoặc mã thiết bị để duyệt đổi máy.' };
+  }
+
+  try {
+    const cols = getSchoolCollections();
+    const studentDocId = safeStudentDeviceDocId(lop, cleanId);
+    const newDeviceDocId = safeDeviceOwnerDocId(req.fingerprint);
+
+    const [oldStudentSnap, newOwnerSnap] = await Promise.all([
+      getDoc(doc(cols.studentDevicesCol, studentDocId)),
+      getDoc(doc(cols.deviceOwnersCol, newDeviceDocId)),
+    ]);
+
+    // Kiểm tra máy mới có đang thuộc về học sinh khác không
+    if (newOwnerSnap.exists()) {
+      const ownerData = newOwnerSnap.data() as DeviceOwnerRecord;
+      if (ownerData.lop !== lop || ownerData.studentId.trim().toLowerCase() !== cleanIdLower) {
+        const ownerStudentSnap = await getDoc(
+          doc(cols.studentDevicesCol, safeStudentDeviceDocId(ownerData.lop, ownerData.studentId))
+        );
+        const ownerStillBound =
+          ownerStudentSnap.exists() &&
+          (ownerStudentSnap.data() as StudentDeviceBinding).fingerprint === req.fingerprint;
+        if (ownerStillBound) {
+          return {
+            ok: false,
+            message: `Thiết bị này hiện đang khóa cho học sinh ${ownerData.studentName} (${ownerData.studentId} - Lớp ${ownerData.lop}). Vui lòng gỡ khóa máy cho học sinh đó trước khi duyệt!`,
+          };
+        }
+      }
+    }
+
+    const oldBinding = oldStudentSnap.exists()
+      ? (oldStudentSnap.data() as StudentDeviceBinding)
+      : null;
+    const now = Date.now();
+    const nextChangeCount = (oldBinding?.changeCount || 0) + 1;
+
+    const newBinding: StudentDeviceBinding = {
+      lop,
+      studentId: cleanId,
+      studentName: req.studentName || oldBinding?.studentName || cleanId,
+      fingerprint: req.fingerprint,
+      deviceLabel: req.deviceLabel || 'Thiết bị mới (GVCN duyệt)',
+      boundAt: now,
+      lastSeenAt: now,
+      changeCount: nextChangeCount,
+      approvedByTeacher: true,
+    };
+
+    const newOwner: DeviceOwnerRecord = {
+      fingerprint: req.fingerprint,
+      lop,
+      studentId: cleanId,
+      studentName: newBinding.studentName,
+      boundAt: now,
+      lastSeenAt: now,
+    };
+
+    const batch = writeBatch(dbLite);
+    // Hủy quyền máy cũ nếu khác máy mới
+    if (oldBinding?.fingerprint && oldBinding.fingerprint !== req.fingerprint) {
+      batch.delete(doc(cols.deviceOwnersCol, safeDeviceOwnerDocId(oldBinding.fingerprint)));
+    }
+    batch.set(doc(cols.studentDevicesCol, studentDocId), newBinding);
+    batch.set(doc(cols.deviceOwnersCol, newDeviceDocId), newOwner);
+    batch.delete(doc(cols.pendingDevicesCol, req.id));
+    await batch.commit();
+
+    // Cập nhật cache local
+    const classMap = getClassDeviceBindings(lop);
+    classMap[cleanIdLower] = newBinding;
+    setClassDeviceBindings(lop, classMap);
+
+    const pendingList = sGet<PendingDeviceRequest[]>('pendingDevices', []).filter(
+      (r) => r.id !== req.id
+    );
+    sSet('pendingDevices', pendingList);
+
+    syncAppendClassLog(lop, {
+      actorRole: 'gvcn',
+      actorName: `GVCN Lớp ${lop}`,
+      actorId: cleanId,
+      actionTitle: `GVCN duyệt đổi máy điểm danh (${newBinding.studentName})`,
+      details: `Đã gắn sang thiết bị mới (${newBinding.deviceLabel}) và hủy khóa máy cũ • Lần đổi thứ ${nextChangeCount}${req.reason ? ` • Lý do: ${req.reason}` : ''}`,
+    });
+
+    dispatchStorageUpdated();
+    return { ok: true };
+  } catch (e: any) {
+    logFirestoreIssue('Error approving device change', e);
+    return {
+      ok: false,
+      message: `Lỗi kết nối khi duyệt đổi máy: ${e?.message || 'Vui lòng thử lại.'}`,
+    };
+  }
+}
+
+/**
+ * GVCN gỡ khóa thiết bị của 1 học sinh (lần điểm danh hợp lệ tiếp theo sẽ tự khóa vào máy mới)
+ */
+export async function syncUnbindStudentDevice(
+  lop: string,
+  studentId: string,
+  studentName?: string
+): Promise<boolean> {
+  const cleanId = studentId.trim();
+  const cleanIdLower = cleanId.toLowerCase();
+  if (!lop || !cleanId) return false;
+
+  try {
+    const cols = getSchoolCollections();
+    const studentDocId = safeStudentDeviceDocId(lop, cleanId);
+    const snap = await getDoc(doc(cols.studentDevicesCol, studentDocId));
+    const existing = snap.exists() ? (snap.data() as StudentDeviceBinding) : null;
+
+    const batch = writeBatch(dbLite);
+    batch.delete(doc(cols.studentDevicesCol, studentDocId));
+    if (existing?.fingerprint) {
+      batch.delete(doc(cols.deviceOwnersCol, safeDeviceOwnerDocId(existing.fingerprint)));
+    }
+    await batch.commit();
+
+    // Xóa cache local
+    const classMap = getClassDeviceBindings(lop);
+    delete classMap[cleanIdLower];
+    setClassDeviceBindings(lop, classMap);
+    try {
+      localStorage.removeItem(`sc_${getSchoolId()}:studentDeviceBinding:${studentDocId}`);
+      if (existing?.fingerprint) {
+        localStorage.removeItem(
+          `sc_${getSchoolId()}:deviceOwner:${safeDeviceOwnerDocId(existing.fingerprint)}`
+        );
+      }
+    } catch {}
+
+    syncAppendClassLog(lop, {
+      actorRole: 'gvcn',
+      actorName: `GVCN Lớp ${lop}`,
+      actorId: cleanId,
+      actionTitle: `GVCN gỡ khóa thiết bị (${studentName || existing?.studentName || cleanId})`,
+      details: `Đã hủy liên kết thiết bị cũ (${existing?.deviceLabel || 'Không rõ'}). Học sinh có thể điểm danh để tự động khóa vào máy mới.`,
+    });
+
+    dispatchStorageUpdated();
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error unbinding student device', e);
+    return false;
   }
 }
 
@@ -1658,6 +2063,86 @@ export async function syncBatchApplyClassShiftSchedules(
 }
 
 /**
+ * Save school-wide default GPS coordinates & radius (BGH setting)
+ */
+export async function syncSaveSchoolDefaultGps(gps: SchoolDefaultGps): Promise<boolean> {
+  const normalized = normalizeSchoolDefaultGps({
+    ...gps,
+    updatedAt: Date.now(),
+  });
+  if (!normalized) return false;
+  setSchoolDefaultGps(normalized);
+
+  try {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
+    await setDoc(cols.securityRef, { defaultGps: normalized }, { merge: true });
+    invalidateSyncCache(`security:${schoolId}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error saving defaultGps to Firestore', e);
+    return false;
+  }
+}
+
+/**
+ * Batch-apply GPS coordinates & radius to multiple/all classes while strictly
+ * preserving each class's existing shift, check-in hours, late minutes, excuse deadline,
+ * and extra-shift (trái buổi) settings.
+ */
+export async function syncBatchApplyClassGps(
+  targets: Array<{ lop: string; lat: number; lng: number; radius: number }>,
+  schoolDefaultGps?: SchoolDefaultGps | null
+): Promise<{ updatedCount: number }> {
+  const schoolId = getSchoolId();
+  const normalizedDefault = schoolDefaultGps
+    ? normalizeSchoolDefaultGps({ ...schoolDefaultGps, updatedAt: Date.now() })
+    : null;
+  if (normalizedDefault) {
+    setSchoolDefaultGps(normalizedDefault);
+  }
+
+  const schedules = getSchoolShiftSchedules();
+  const pendingConfigs: Array<{ lop: string; slug: string; cfg: ClassConfig }> = [];
+  for (const item of targets) {
+    const clean = (item.lop || '').trim();
+    if (!clean) continue;
+    const slug = lopSlug(clean);
+    const nextCfg = buildClassConfigWithGps(
+      getClassConfig(clean),
+      { lat: item.lat, lng: item.lng, radius: item.radius },
+      schedules
+    );
+    setClassConfig(clean, nextCfg);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    pendingConfigs.push({ lop: clean, slug, cfg: nextCfg });
+  }
+
+  try {
+    const cols = getSchoolCollections(schoolId);
+    if (normalizedDefault) {
+      await setDoc(cols.securityRef, { defaultGps: normalizedDefault }, { merge: true });
+      invalidateSyncCache(`security:${schoolId}`);
+    }
+
+    for (let i = 0; i < pendingConfigs.length; i += 400) {
+      const chunk = pendingConfigs.slice(i, i + 400);
+      const batch = writeBatch(dbLite);
+      chunk.forEach((entry) => {
+        batch.set(doc(cols.configsCol, entry.slug), { config: entry.cfg }, { merge: true });
+      });
+      await batch.commit();
+    }
+    invalidateSyncCache(`allSchool:${schoolId}`);
+    return { updatedCount: pendingConfigs.length };
+  } catch (e) {
+    logFirestoreIssue('Error batch applying class GPS to Firestore', e);
+    return { updatedCount: pendingConfigs.length };
+  }
+}
+
+/**
  * Save school display name (BGH setting) to Firestore & localStorage for a given school workspace
  */
 async function invalidateServerSchoolCache(schoolId: string): Promise<void> {
@@ -2314,6 +2799,9 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
             if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
             if (d?.shiftSchedules) setSchoolShiftSchedules(d.shiftSchedules as SchoolShiftSchedules);
             if (d?.attendanceStart) setSchoolAttendanceStart(d.attendanceStart as SchoolAttendanceStart);
+            if (d?.defaultGps !== undefined) {
+              setSchoolDefaultGps(normalizeSchoolDefaultGps(d.defaultGps as SchoolDefaultGps));
+            }
             onUpdate();
           }
         },
