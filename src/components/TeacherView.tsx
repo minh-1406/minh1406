@@ -99,7 +99,6 @@ import {
 import { ReportsModal } from './ReportsModal';
 import { AdminLiveActivityModal } from './AdminLiveActivityModal';
 import { SpecialMonitoringSection } from './SpecialMonitoringSection';
-import { ClassCenterMapPicker } from './ClassCenterMapPicker';
 
 interface TeacherViewProps {
   selectedLop: string;
@@ -411,9 +410,9 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       setPendingLat(fix.lat);
       setPendingLng(fix.lng);
       setLocStatusMsg(
-        `Đã hội tụ ${fix.samplesCollected} mẫu: ${fix.lat.toFixed(6)}, ${fix.lng.toFixed(
+        `Đã hội tụ ${fix.samplesCollected} mẫu đa điểm: ${fix.lat.toFixed(6)}, ${fix.lng.toFixed(
           6
-        )} (độ chính xác ~±${fix.accuracy}m) — có thể kéo ghim trên bản đồ dưới để tinh chỉnh`
+        )} (độ chính xác ~±${fix.accuracy}m, đã khử nhiễu GPS bị che chắn) — Nhớ bấm "Lưu cấu hình lớp" bên dưới`
       );
     } catch (err: any) {
       setIsGettingLoc(false);
@@ -2453,23 +2452,6 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   {isGettingLoc ? 'Đang đo đa điểm...' : 'Lấy vị trí hội tụ (đa mẫu)'}
                 </button>
               </div>
-
-              {pendingLat !== null && pendingLng !== null && (pendingLat !== 0 || pendingLng !== 0) && (
-                <ClassCenterMapPicker
-                  lat={pendingLat}
-                  lng={pendingLng}
-                  radius={config.radius > 0 ? config.radius : 80}
-                  onChange={(nextLat, nextLng) => {
-                    setPendingLat(nextLat);
-                    setPendingLng(nextLng);
-                    setLocStatusMsg(
-                      `Đã tinh chỉnh trên bản đồ: ${nextLat.toFixed(6)}, ${nextLng.toFixed(
-                        6
-                      )} (Nhớ bấm "Lưu cấu hình lớp" bên dưới)`
-                    );
-                  }}
-                />
-              )}
 
               {(() => {
                 const schoolShifts = getSchoolShiftSchedules();
