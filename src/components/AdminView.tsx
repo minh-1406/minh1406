@@ -1102,10 +1102,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
               setShowReportModal(true);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#C98A3B] hover:bg-[#b07730] text-[#1B241F] rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-            title="Xem tổng hợp báo cáo chuyên cần toàn trường theo Ngày, Tuần, Tháng, Học kỳ"
+            title="Cài đặt thời gian, ca học, các thứ trong tuần, khung giờ và xuất báo cáo chuyên cần / vắng phép toàn trường"
           >
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>Báo cáo Toàn Trường</span>
+            <span>Xuất Báo Cáo Toàn Trường</span>
           </button>
 
           <button
@@ -1957,18 +1957,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             >
                               {c.day.status === 'open' ? 'Đang mở' : 'Đã đóng'}
                             </span>
-                            {c.day.dailyReportSignoff?.isFinalized ? (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-600 text-white"
-                                title={`GVCN đã xác nhận báo cáo lúc ${format24hDateTime(c.day.dailyReportSignoff.finalizedAt)}`}
-                              >
-                                <CheckCircle2 className="w-2.5 h-2.5" /> Đã xác nhận BC
-                              </span>
-                            ) : (
-                              <span className="inline-block text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800">
-                                Chưa xác nhận BC
-                              </span>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -2032,16 +2020,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <h3 className="text-lg font-extrabold text-[#1B241F]">
                       Lớp {currentDetailClass.lop}
                     </h3>
-                    {currentDetailClass.day.dailyReportSignoff?.isFinalized ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-extrabold">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                        GVCN đã xác nhận báo cáo ({format24hDateTime(currentDetailClass.day.dailyReportSignoff.finalizedAt)})
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold">
-                        GVCN chưa xác nhận báo cáo
-                      </span>
-                    )}
                   </div>
                   <p className="text-xs text-[#5B6A61] mt-1">
                     Ngày điểm danh: <b>{fmtDateVN(selectedDate)}</b> • Sĩ số: <b>{currentDetailClass.total}</b> học sinh

@@ -614,79 +614,6 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     showFeedback(`Đã mở lại điểm danh ngày ${fmtDateVN(selectedDate)}.`);
   };
 
-  // Confirm daily report by GVCN (one-click, no signature needed)
-  const handleConfirmDailyReport = () => {
-    if (!selectedLop || !selectedDate) return;
-    const startCfg = getSchoolAttendanceStart();
-    if (isClassSessionBeforeAttendanceStart(selectedDate, getClassConfig(selectedLop), localTimeKey())) {
-      showFeedback(
-        `Ngày ${fmtDateVN(selectedDate)} nằm trước mốc BGH bắt đầu tính điểm danh (từ ${startCfg.startTime} ngày ${fmtDateVN(startCfg.startDate)}). Không cần xác nhận báo cáo ngày này.`,
-        'error'
-      );
-      return;
-    }
-    const freshDay = getDayData(selectedLop, selectedDate);
-    const totalStudents = roster.length;
-    const pCount = roster.filter((s) => {
-      const st = freshDay.records[s.id]?.status;
-      return st === 'present' || st === 'late';
-    }).length;
-    const lCount = roster.filter((s) => freshDay.records[s.id]?.status === 'late').length;
-    const eCount = roster.filter((s) =>
-      ['excused_pending', 'excused_approved', 'excused_rejected'].includes(
-        freshDay.records[s.id]?.status || ''
-      )
-    ).length;
-    const aCount = roster.filter((s) => {
-      const rec = freshDay.records[s.id];
-      if (!rec || rec.status === 'none') return true;
-      return rec.status === 'absent';
-    }).length;
-
-    const now = Date.now();
-    freshDay.dailyReportSignoff = {
-      isFinalized: true,
-      finalizedAt: now,
-      teacherName: `GVCN Lớp ${selectedLop}`,
-      summary: {
-        totalStudents,
-        presentCount: pCount,
-        lateCount: lCount,
-        excusedCount: eCount,
-        absentCount: aCount,
-      },
-    };
-
-    setDayData(selectedLop, selectedDate, freshDay);
-    syncSaveDayData(selectedLop, selectedDate, freshDay);
-    syncAppendClassLog(selectedLop, {
-      actorRole: 'gvcn',
-      actorName: `GVCN Lớp ${selectedLop}`,
-      actorId: 'GVCN',
-      actionTitle: `GVCN xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}`,
-      details: `Đã xác nhận báo cáo điểm danh lớp ${selectedLop} ngày ${fmtDateVN(selectedDate)} (Có mặt: ${pCount}/${totalStudents}, Có phép: ${eCount}, Vắng: ${aCount})`,
-    });
-    setDayDataState({ ...freshDay });
-    showFeedback(`Đã xác nhận báo cáo điểm danh lớp ${selectedLop} ngày ${fmtDateVN(selectedDate)} gửi BGH & Đoàn trường!`);
-  };
-
-  // Cancel daily report confirmation
-  const handleCancelDailyReportConfirm = () => {
-    if (!selectedLop || !selectedDate) return;
-    const freshDay = getDayData(selectedLop, selectedDate);
-    delete freshDay.dailyReportSignoff;
-    setDayData(selectedLop, selectedDate, freshDay);
-    syncSaveDayData(selectedLop, selectedDate, freshDay);
-    syncAppendClassLog(selectedLop, {
-      actorRole: 'gvcn',
-      actorName: `GVCN Lớp ${selectedLop}`,
-      actorId: 'GVCN',
-      actionTitle: `GVCN hủy xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}`,
-      details: `Đã hủy trạng thái xác nhận báo cáo ngày ${fmtDateVN(selectedDate)} để điều chỉnh thêm`,
-    });
-    setDayDataState({ ...freshDay });
-    showFeedback(`Đã hủy xác nhận báo cáo ngày ${fmtDateVN(selectedDate)}.`);
-  };
 
   // Export CSV report
   const handleExportCSV = () => {
@@ -702,27 +629,94 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     let csvContent = '\uFEFF'; // UTF-8 BOM
     csvContent += `BÁO CÁO ĐIỂM DANH LỚP ${selectedLop} - NGÀY ${fmtDateVN(selectedDate)}\n`;
     csvContent += `Thời gian xuất báo cáo: ${exportedAtText}\n`;
-    csvContent += 'STT,Mã HS,Họ và tên,Trạng thái,Thời gian điểm danh,Khoảng cách GPS,Giờ gửi đơn,Giờ duyệt đơn,Lý do xin nghỉ\n';
+    csvContent +=
+      'STT,Mã HS,Họ và tên,Trạng thái,Hình thức điểm danh,Tình trạng Nợ / Trả đơn,Hạn bổ sung đơn,Thời gian điểm danh,Khoảng cách GPS,Giờ gửi đơn,Giờ duyệt đơn,Lý do xin nghỉ,Có ảnh điểm danh hộ (BCS),Có ảnh đơn xin phép,Giờ chụp ảnh gốc (EXIF),Độ trễ chụp - gửi (phút),Thiết bị chụp ảnh (EXIF),Tọa độ GPS ảnh (EXIF),Tọa độ GPS thiết bị,Đánh giá xác thực ảnh (EXIF),Ghi chú\n';
 
     roster.forEach((student, idx) => {
       const rec = dayData.records[student.id];
       const status = rec?.status || 'none';
+      const isProxy =
+        status === 'proxy_pending' ||
+        rec?.checkinSource === 'monitor_proxy' ||
+        Boolean(rec?.proxyPhoto);
+
       let statusText = 'Chưa điểm danh';
-      if (status === 'present') statusText = 'Có mặt';
-      else if (status === 'late') statusText = 'Đi muộn';
+      if (status === 'present') statusText = isProxy ? 'Có mặt (BCS điểm danh hộ)' : 'Có mặt';
+      else if (status === 'late') statusText = isProxy ? 'Đi muộn (BCS điểm danh hộ)' : 'Đi muộn';
       else if (status === 'proxy_pending') statusText = 'BCS điểm danh hộ (Chờ duyệt)';
-      else if (status === 'absent') statusText = 'Vắng mặt';
+      else if (status === 'absent')
+        statusText = rec?.isLockedAbsent ? 'Vắng mặt (Khóa cứng KP)' : 'Vắng mặt';
       else if (status === 'excused_pending') statusText = 'Đơn chờ duyệt';
       else if (status === 'excused_approved') statusText = 'Đã duyệt nghỉ';
-      else if (status === 'excused_rejected') statusText = 'Từ chối nghỉ';
+      else if (status === 'excused_rejected') statusText = 'Từ chối nghỉ (Vắng KP)';
 
+      const sourceText = isProxy
+        ? 'BCS điểm danh hộ'
+        : rec?.checkinSource === 'gps'
+        ? 'Tự điểm danh GPS'
+        : rec?.checkinSource === 'manual'
+        ? 'GVCN cập nhật thủ công'
+        : '';
+
+      let debtText = '';
+      if (rec?.excuseDebtType === 'owing_paper') {
+        debtText = 'Đang nợ đơn xin phép';
+      } else if (
+        rec?.excuseDebtType === 'has_paper' ||
+        (Boolean(rec?.excusePhoto) &&
+          (status === 'excused_approved' || status === 'excused_pending'))
+      ) {
+        debtText = rec?.isLateExcuse ? 'Đã trả đơn (Bổ sung)' : 'Đã nộp đủ đơn';
+      } else if (rec?.isLockedAbsent) {
+        debtText = 'Quá hạn nợ đơn (Khóa KP)';
+      }
+
+      const deadlineText = rec?.debtSupplementDeadline
+        ? fmtDateVN(rec.debtSupplementDeadline)
+        : '';
       const timeText = rec?.checkinTime ? fmtTime(rec.checkinTime) : '';
       const distText = rec?.distance !== undefined ? `${Math.round(rec.distance)}m` : '';
       const submittedText = rec?.excuseSubmittedAt ? format24hDateTime(rec.excuseSubmittedAt) : '';
       const decidedText = rec?.excuseDecidedAt ? format24hDateTime(rec.excuseDecidedAt) : '';
-      const excuseText = rec?.excuseReason ? `"${rec.excuseReason.replace(/"/g, '""')}"` : '';
+      const excuseText = rec?.excuseReason ? rec.excuseReason.replace(/"/g, '""') : '';
 
-      csvContent += `${idx + 1},"${student.id}","${student.name}","${statusText}","${timeText}","${distText}","${submittedText}","${decidedText}",${excuseText}\n`;
+      const meta = rec?.proxyPhotoMetadata;
+      const captureTime =
+        meta?.dateTimeOriginal || rec?.proxyPhotoCaptureTime || rec?.excusePhotoCaptureTime || '';
+      const diffMinText =
+        meta?.captureToSubmitDiffMin !== null && meta?.captureToSubmitDiffMin !== undefined
+          ? `${meta.captureToSubmitDiffMin} phút`
+          : '';
+      const cameraDevice = meta
+        ? [meta.cameraMake, meta.cameraModel, meta.software ? `(${meta.software})` : '']
+            .filter(Boolean)
+            .join(' ')
+        : '';
+      const exifGps =
+        meta?.exifLat !== null &&
+        meta?.exifLat !== undefined &&
+        meta?.exifLng !== null &&
+        meta?.exifLng !== undefined
+          ? `${meta.exifLat.toFixed(5)}, ${meta.exifLng.toFixed(5)}`
+          : '';
+      const deviceGps =
+        rec?.proxyLat !== undefined && rec?.proxyLng !== undefined
+          ? `${rec.proxyLat.toFixed(5)}, ${rec.proxyLng.toFixed(5)}`
+          : rec?.checkinLat !== undefined && rec?.checkinLng !== undefined
+          ? `${rec.checkinLat.toFixed(5)}, ${rec.checkinLng.toFixed(5)}`
+          : '';
+      const validityText = meta?.validityLevel
+        ? `${
+            meta.validityLevel === 'verified'
+              ? 'Hợp lệ'
+              : meta.validityLevel === 'warning'
+              ? 'Cảnh báo'
+              : 'Nghi vấn'
+          }${meta.validityNotes?.length ? `: ${meta.validityNotes.join('; ')}` : ''}`
+        : '';
+      const noteText = (rec?.note || '').replace(/"/g, '""');
+
+      csvContent += `${idx + 1},"${student.id}","${student.name}","${statusText}","${sourceText}","${debtText}","${deadlineText}","${timeText}","${distText}","${submittedText}","${decidedText}","${excuseText}","${rec?.proxyPhoto ? 'Có ảnh ĐD hộ' : 'Không'}","${rec?.excusePhoto ? 'Có ảnh đơn phép' : 'Không'}","${captureTime.replace(/"/g, '""')}","${diffMinText}","${cameraDevice.replace(/"/g, '""')}","${exifGps}","${deviceGps}","${validityText.replace(/"/g, '""')}","${noteText}"\n`;
     });
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -733,7 +727,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showFeedback(`Đã xuất báo cáo CSV cho lớp ${selectedLop} thành công!`);
+    showFeedback(`Đã xuất báo cáo CSV chi tiết cho lớp ${selectedLop} thành công!`);
   };
 
   // Export PDF / Print report
@@ -749,6 +743,25 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     const excusedCount = roster.filter(
       (s) => ['excused_pending', 'excused_approved'].includes(dayData.records[s.id]?.status || '')
     ).length;
+    const owingCount = roster.filter(
+      (s) => dayData.records[s.id]?.excuseDebtType === 'owing_paper'
+    ).length;
+    const paidCount = roster.filter((s) => {
+      const r = dayData.records[s.id];
+      return (
+        r?.excuseDebtType === 'has_paper' ||
+        (Boolean(r?.excusePhoto) &&
+          ['excused_pending', 'excused_approved'].includes(r?.status || ''))
+      );
+    }).length;
+    const proxyCount = roster.filter((s) => {
+      const r = dayData.records[s.id];
+      return (
+        r?.status === 'proxy_pending' ||
+        r?.checkinSource === 'monitor_proxy' ||
+        Boolean(r?.proxyPhoto)
+      );
+    }).length;
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
@@ -769,18 +782,21 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         <style>
           body { font-family: 'Segoe UI', Arial, sans-serif; color: #1B241F; margin: 20px; }
           h1 { text-align: center; font-size: 18px; margin-bottom: 4px; text-transform: uppercase; color: #1F3B32; }
-          .subtitle { text-align: center; font-size: 13px; color: #5B6A61; margin-bottom: 20px; }
-          .summary { display: flex; justify-content: space-around; background: #F7F6F0; border: 1px solid #D7DCCB; padding: 10px; border-radius: 8px; font-size: 13px; margin-bottom: 20px; }
+          .subtitle { text-align: center; font-size: 13px; color: #5B6A61; margin-bottom: 18px; }
+          .summary { display: flex; flex-wrap: wrap; justify-content: space-around; gap: 10px; background: #F7F6F0; border: 1px solid #D7DCCB; padding: 10px; border-radius: 8px; font-size: 12.5px; margin-bottom: 20px; }
           .summary div { text-align: center; }
           .summary b { display: block; font-size: 16px; color: #1F3B32; }
-          table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
-          th, td { border: 1px solid #D7DCCB; padding: 8px 10px; text-align: left; }
+          table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 10px; }
+          th, td { border: 1px solid #D7DCCB; padding: 7px 8px; text-align: left; vertical-align: top; }
           th { background-color: #EEF1E7; color: #1B241F; font-weight: bold; text-align: center; }
           td.center { text-align: center; }
           .badge-present { color: #245346; font-weight: bold; }
           .badge-absent { color: #B3492F; font-weight: bold; }
           .badge-excused { color: #1d4ed8; font-weight: bold; }
-          .footer { margin-top: 40px; display: flex; justify-content: space-between; font-size: 13px; }
+          .badge-proxy { color: #4338ca; font-weight: bold; }
+          .thumb-img { max-height: 95px; max-width: 130px; object-fit: contain; border: 1px solid #D7DCCB; border-radius: 4px; margin-top: 4px; }
+          .exif-meta { font-size: 10px; color: #374151; background: #F4F6F0; padding: 4px 6px; border-radius: 4px; margin-top: 4px; border: 1px solid #D7DCCB; }
+          .footer { margin-top: 40px; display: flex; justify-content: space-between; font-size: 13px; page-break-inside: avoid; }
           .footer div { text-align: center; }
           @media print {
             button { display: none; }
@@ -788,25 +804,30 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         </style>
       </head>
       <body>
-        <h1>BÁO CÁO ĐIỂM DANH HỌC SINH</h1>
+        <h1>BÁO CÁO ĐIỂM DANH, VẮNG PHÉP, NỢ/TRẢ ĐƠN & ĐIỂM DANH HỘ</h1>
         <div class="subtitle">Lớp: <b>${selectedLop}</b> | Ngày: <b>${fmtDateVN(selectedDate)}</b> | Xuất báo cáo lúc: <b>${exportedAtText}</b></div>
 
         <div class="summary">
           <div>Tổng số: <b>${roster.length}</b></div>
           <div>Có mặt: <b style="color: #245346;">${presentCount}</b></div>
-          <div>Vắng mặt: <b style="color: #B3492F;">${absentCount}</b></div>
+          <div>Vắng KP: <b style="color: #B3492F;">${absentCount}</b></div>
           <div>Có phép: <b style="color: #1d4ed8;">${excusedCount}</b></div>
+          <div>Đang nợ đơn: <b style="color: #dc2626;">${owingCount}</b></div>
+          <div>Đã trả đơn: <b style="color: #047857;">${paidCount}</b></div>
+          <div>Điểm danh hộ: <b style="color: #4338ca;">${proxyCount}</b></div>
         </div>
 
         <table>
           <thead>
             <tr>
-              <th style="width: 50px;">STT</th>
-              <th style="width: 100px;">Mã HS</th>
-              <th>Họ và tên</th>
-              <th style="width: 110px;">Trạng thái</th>
-              <th style="width: 110px;">Giờ điểm danh</th>
-              <th>Lý do nghỉ / Ghi chú</th>
+              <th style="width: 38px;">STT</th>
+              <th style="width: 85px;">Mã HS</th>
+              <th style="width: 150px;">Họ và tên</th>
+              <th style="width: 120px;">Trạng thái & Hình thức</th>
+              <th style="width: 115px;">Nợ / Trả đơn</th>
+              <th style="width: 85px;">Giờ ĐD</th>
+              <th>Lý do nghỉ / Ghi chú & Thông tin ảnh chụp (EXIF/GPS)</th>
+              <th style="width: 145px;">Ảnh điểm danh hộ / Đơn phép</th>
             </tr>
           </thead>
           <tbody>
@@ -814,13 +835,24 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
               .map((student, idx) => {
                 const rec = dayData.records[student.id];
                 const status = rec?.status || 'none';
+                const isProxy =
+                  status === 'proxy_pending' ||
+                  rec?.checkinSource === 'monitor_proxy' ||
+                  Boolean(rec?.proxyPhoto);
+
                 let statusText = 'Chưa điểm danh';
                 let badgeClass = '';
                 if (status === 'present') {
-                  statusText = 'Có mặt';
-                  badgeClass = 'badge-present';
+                  statusText = isProxy ? 'Có mặt (ĐD hộ)' : 'Có mặt';
+                  badgeClass = isProxy ? 'badge-proxy' : 'badge-present';
+                } else if (status === 'late') {
+                  statusText = isProxy ? 'Đi muộn (ĐD hộ)' : 'Đi muộn';
+                  badgeClass = 'badge-excused';
+                } else if (status === 'proxy_pending') {
+                  statusText = 'ĐD hộ (Chờ duyệt)';
+                  badgeClass = 'badge-proxy';
                 } else if (status === 'absent') {
-                  statusText = 'Vắng mặt';
+                  statusText = rec?.isLockedAbsent ? 'Vắng KP (Khóa cứng)' : 'Vắng mặt';
                   badgeClass = 'badge-absent';
                 } else if (status === 'excused_approved' || status === 'excused_pending') {
                   statusText = status === 'excused_approved' ? 'Đã duyệt nghỉ' : 'Đơn chờ duyệt';
@@ -830,6 +862,25 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   badgeClass = 'badge-absent';
                 }
 
+                let debtHtml = '—';
+                if (rec?.excuseDebtType === 'owing_paper') {
+                  debtHtml = `<span style="color: #dc2626; font-weight: bold;">Đang nợ đơn</span>${
+                    rec.debtSupplementDeadline
+                      ? `<div style="font-size: 10px; color: #666;">Hạn: ${fmtDateVN(rec.debtSupplementDeadline)}</div>`
+                      : ''
+                  }`;
+                } else if (
+                  rec?.excuseDebtType === 'has_paper' ||
+                  (Boolean(rec?.excusePhoto) &&
+                    ['excused_pending', 'excused_approved'].includes(status))
+                ) {
+                  debtHtml = `<span style="color: #047857; font-weight: bold;">${
+                    rec?.isLateExcuse ? 'Đã trả đơn (Bổ sung)' : 'Đã nộp đủ đơn'
+                  }</span>`;
+                } else if (rec?.isLockedAbsent) {
+                  debtHtml = `<span style="color: #991b1b; font-weight: bold;">Quá hạn nợ đơn</span>`;
+                }
+
                 const timeText = rec?.checkinTime ? fmtTime(rec.checkinTime) : '—';
                 const excuseTimeNotes = [
                   rec?.excuseSubmittedAt ? `Gửi đơn: ${format24hDateTime(rec.excuseSubmittedAt)}` : '',
@@ -837,12 +888,91 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                 ]
                   .filter(Boolean)
                   .join(' • ');
-                const excuseText = rec?.excuseReason
-                  ? `${rec.excuseReason}${excuseTimeNotes ? `<div style="font-size: 10px; color: #666;">${excuseTimeNotes}</div>` : ''}`
-                  : excuseTimeNotes
-                  ? `<div style="font-size: 10px; color: #666;">${excuseTimeNotes}</div>`
-                  : '—';
-                const sourceText = rec?.lastUpdatedAction || (rec?.checkinSource === 'monitor_proxy' ? 'BCS điểm danh hộ' : '—');
+
+                const meta = rec?.proxyPhotoMetadata;
+                const exifParts: string[] = [];
+                const capTime =
+                  meta?.dateTimeOriginal ||
+                  rec?.proxyPhotoCaptureTime ||
+                  rec?.excusePhotoCaptureTime ||
+                  '';
+                if (capTime) exifParts.push(`Giờ chụp EXIF: <b>${capTime}</b>`);
+                if (meta?.cameraMake || meta?.cameraModel) {
+                  exifParts.push(
+                    `Thiết bị: ${[meta.cameraMake, meta.cameraModel].filter(Boolean).join(' ')}`
+                  );
+                }
+                if (
+                  meta?.captureToSubmitDiffMin !== null &&
+                  meta?.captureToSubmitDiffMin !== undefined
+                ) {
+                  exifParts.push(`Lệch chụp-gửi: ${meta.captureToSubmitDiffMin} phút`);
+                }
+                if (
+                  meta?.exifLat !== null &&
+                  meta?.exifLat !== undefined &&
+                  meta?.exifLng !== null &&
+                  meta?.exifLng !== undefined
+                ) {
+                  exifParts.push(
+                    `GPS ảnh EXIF: ${meta.exifLat.toFixed(5)}, ${meta.exifLng.toFixed(5)}${
+                      meta.exifDistanceToClass !== null && meta.exifDistanceToClass !== undefined
+                        ? ` (cách lớp ${Math.round(meta.exifDistanceToClass)}m)`
+                        : ''
+                    }`
+                  );
+                }
+                if (rec?.proxyLat !== undefined && rec?.proxyLng !== undefined) {
+                  exifParts.push(
+                    `GPS lúc ĐD hộ: ${rec.proxyLat.toFixed(5)}, ${rec.proxyLng.toFixed(5)}${
+                      rec.distance !== undefined ? ` (cách lớp ${Math.round(rec.distance)}m)` : ''
+                    }`
+                  );
+                } else if (rec?.distance !== undefined) {
+                  exifParts.push(`Khoảng cách GPS: ${Math.round(rec.distance)}m`);
+                }
+                if (meta?.validityLevel) {
+                  const vLabel =
+                    meta.validityLevel === 'verified'
+                      ? '✓ Ảnh hợp lệ'
+                      : meta.validityLevel === 'warning'
+                      ? '⚠️ Cảnh báo EXIF'
+                      : '🚨 Nghi vấn ảnh';
+                  exifParts.push(
+                    `Xác thực: <b>${vLabel}</b>${
+                      meta.validityNotes?.length ? ` (${meta.validityNotes.join('; ')})` : ''
+                    }`
+                  );
+                }
+
+                const exifHtml =
+                  exifParts.length > 0
+                    ? `<div class="exif-meta">${exifParts.join('<br/>')}</div>`
+                    : '';
+
+                const excuseText = [
+                  rec?.excuseReason ? `<div><b>Lý do:</b> ${rec.excuseReason}</div>` : '',
+                  rec?.note ? `<div><b>Ghi chú:</b> ${rec.note}</div>` : '',
+                  excuseTimeNotes ? `<div style="font-size: 10px; color: #666;">${excuseTimeNotes}</div>` : '',
+                  exifHtml,
+                ]
+                  .filter(Boolean)
+                  .join('') || '—';
+
+                const sourceText =
+                  rec?.lastUpdatedAction ||
+                  (isProxy ? 'BCS điểm danh hộ' : rec?.checkinSource === 'gps' ? 'GPS' : '—');
+
+                const photosHtml = [
+                  rec?.proxyPhoto
+                    ? `<div><div style="font-size:9.5px;font-weight:bold;color:#3730a3;">📸 Ảnh ĐD hộ:</div><img src="${rec.proxyPhoto}" class="thumb-img" /></div>`
+                    : '',
+                  rec?.excusePhoto
+                    ? `<div style="margin-top:4px;"><div style="font-size:9.5px;font-weight:bold;color:#b45309;">📄 Ảnh đơn phép:</div><img src="${rec.excusePhoto}" class="thumb-img" /></div>`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('') || '—';
 
                 return `
                   <tr>
@@ -851,10 +981,12 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                     <td>${student.name}</td>
                     <td class="center ${badgeClass}">
                       ${statusText}
-                      <div style="font-size: 10px; color: #666;">${sourceText}</div>
+                      <div style="font-size: 10px; color: #666; font-weight: normal;">${sourceText}</div>
                     </td>
+                    <td class="center">${debtHtml}</td>
                     <td class="center">${timeText}</td>
                     <td>${excuseText}</td>
+                    <td class="center">${photosHtml}</td>
                   </tr>
                 `;
               })
@@ -865,14 +997,6 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         <div class="footer">
           <div>
             <p><b>Giáo viên chủ nhiệm Lớp ${selectedLop}</b></p>
-            ${
-              dayData.dailyReportSignoff?.isFinalized
-                ? `<div style="margin-top: 10px; padding: 8px 12px; border: 1.5px solid #245346; background: #E1EEE8; color: #245346; border-radius: 8px; font-weight: bold; font-size: 12px;">
-                    ✓ ĐÃ XÁC NHẬN BÁO CÁO<br/>
-                    <span style="font-weight: normal; font-size: 11px;">Thời gian: ${format24hDateTime(dayData.dailyReportSignoff.finalizedAt)}</span>
-                  </div>`
-                : `<p style="color: #6B7280; font-style: italic; margin-top: 24px;">(Chưa bấm xác nhận báo cáo trên hệ thống)</p>`
-            }
           </div>
           <div>
             <p style="font-size: 11px; color: #5B6A61;">Xuất lúc: ${exportedAtText}</p>
@@ -3122,24 +3246,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   <BarChart3 className="w-4 h-4" />
                   <span>Báo cáo</span>
                 </button>
-                <button
-                  id="btnConfirmDailyReport"
-                  type="button"
-                  onClick={handleConfirmDailyReport}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer ${
-                    dayData.dailyReportSignoff?.isFinalized
-                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white border border-emerald-400/40'
-                      : 'bg-[#245346] hover:bg-[#1b3f35] text-white'
-                  }`}
-                  title="Bấm xác nhận số liệu báo cáo điểm danh của lớp gửi Ban Giám Hiệu và Đoàn trường (không cần ký tên)"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>
-                    {dayData.dailyReportSignoff?.isFinalized
-                      ? 'Đã xác nhận báo cáo'
-                      : 'Xác nhận báo cáo'}
-                  </span>
-                </button>
+
                 {!isAutoLocked && !isBeforeSchoolStart && (
                   dayData.status === 'open' ? (
                     <button
@@ -3174,67 +3281,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
               <span>{bannerText}</span>
             </div>
 
-            {/* GVCN Daily Report Confirmation Status Banner */}
-            <div
-              className={`p-3 rounded-xl text-xs sm:text-sm mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border ${
-                dayData.dailyReportSignoff?.isFinalized
-                  ? 'bg-[#E1EEE8] text-[#1F3B32] border-[#3E7C6B]/40'
-                  : 'bg-[#FAF9F5] text-[#5B6A61] border-[#D7DCCB]'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <CheckCircle2
-                  className={`w-4 h-4 shrink-0 ${
-                    dayData.dailyReportSignoff?.isFinalized ? 'text-[#245346]' : 'text-[#5B6A61]'
-                  }`}
-                />
-                {dayData.dailyReportSignoff?.isFinalized ? (
-                  <span>
-                    <b>GVCN đã xác nhận báo cáo ngày {fmtDateVN(selectedDate)}</b> lúc{' '}
-                    <b>{format24hDateTime(dayData.dailyReportSignoff.finalizedAt)}</b> (Có mặt:{' '}
-                    <b>
-                      {dayData.dailyReportSignoff.summary.presentCount}/
-                      {dayData.dailyReportSignoff.summary.totalStudents}
-                    </b>
-                    , Có phép: <b>{dayData.dailyReportSignoff.summary.excusedCount}</b>, Vắng:{' '}
-                    <b>{dayData.dailyReportSignoff.summary.absentCount}</b>)
-                  </span>
-                ) : (
-                  <span>
-                    <b>Trạng thái báo cáo ngày {fmtDateVN(selectedDate)}:</b> Chưa xác nhận báo cáo. Sau khi kiểm tra xong điểm danh, GVCN bấm nút <b>&quot;Xác nhận báo cáo&quot;</b> để chốt số liệu gửi BGH &amp; Đoàn trường.
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {dayData.dailyReportSignoff?.isFinalized ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleConfirmDailyReport}
-                      className="px-3 py-1.5 bg-[#1F3B32] hover:bg-[#274A3E] text-[#F4F0E4] rounded-lg text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      Cập nhật lại xác nhận
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCancelDailyReportConfirm}
-                      className="px-2.5 py-1.5 bg-white hover:bg-red-50 text-[#B3492F] border border-[#B3492F]/30 rounded-lg text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      Hủy xác nhận
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleConfirmDailyReport}
-                    className="px-3.5 py-1.5 bg-[#245346] hover:bg-[#1b3f35] text-white rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Bấm xác nhận báo cáo ngày</span>
-                  </button>
-                )}
-              </div>
-            </div>
+
 
             {/* Auto Notification Alert Banner for Unexcused Absents after time window */}
             {isEffectivelyClosed && unexcusedAbsents.length > 0 && (

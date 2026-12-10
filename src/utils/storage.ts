@@ -19,6 +19,9 @@ import {
   SchoolAttendanceStart,
   SchoolDefaultGps,
   StudentDeviceBinding,
+  ReportFilterConfig,
+  ReportShiftFilter,
+  ReportStatusFilter,
 } from '../types';
 
 export function pad(n: number): string {
@@ -1531,51 +1534,209 @@ export function getWeekRange(dateStr: string): { start: string; end: string; lab
   return { start, end, label };
 }
 
-export function isDateInReportRange(dateStr: string, mode: ReportMode, targetValue: string): boolean {
+export function isDateInReportRange(
+  dateStr: string,
+  mode: ReportMode,
+  targetValue: string,
+  filter?: ReportFilterConfig
+): boolean {
   if (!dateStr) return false;
   const baseDate = extractBaseDateKey(dateStr);
   const baseTarget = extractBaseDateKey(targetValue);
+
+  let inPeriod = false;
   if (mode === 'day') {
-    return dateStr === targetValue || baseDate === baseTarget;
-  }
-  if (mode === 'week') {
+    inPeriod = dateStr === targetValue || baseDate === baseTarget;
+  } else if (mode === 'week') {
     const { start, end } = getWeekRange(baseTarget);
-    return baseDate >= start && baseDate <= end;
-  }
-  if (mode === 'month') {
-    return baseDate.startsWith(targetValue);
-  }
-  if (mode === 'semester') {
+    inPeriod = baseDate >= start && baseDate <= end;
+  } else if (mode === 'month') {
+    inPeriod = baseDate.startsWith(targetValue);
+  } else if (mode === 'semester') {
     const parts = baseDate.split('-');
     if (parts.length === 3) {
       const m = parseInt(parts[1], 10);
       if (targetValue === 'HK1') {
-        return [9, 10, 11, 12, 1].includes(m);
+        inPeriod = [9, 10, 11, 12, 1].includes(m);
       } else if (targetValue === 'HK2') {
-        return [2, 3, 4, 5, 6, 7, 8].includes(m);
+        inPeriod = [2, 3, 4, 5, 6, 7, 8].includes(m);
+      }
+    }
+  } else if (mode === 'custom') {
+    const sDate = extractBaseDateKey(filter?.startDate || baseTarget);
+    const eDate = extractBaseDateKey(filter?.endDate || sDate);
+    const minD = sDate <= eDate ? sDate : eDate;
+    const maxD = sDate <= eDate ? eDate : sDate;
+    inPeriod = Boolean(minD && maxD && baseDate >= minD && baseDate <= maxD);
+  }
+
+  if (!inPeriod) return false;
+
+  // Weekday filter (1 = Mon ... 6 = Sat, 0 = Sun) for multi-day modes
+  if (mode !== 'day' && filter?.weekdays && filter.weekdays.length > 0 && filter.weekdays.length < 7) {
+    const parts = baseDate.split('-');
+    if (parts.length === 3) {
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10) - 1;
+      const d = parseInt(parts[2], 10);
+      const dow = new Date(y, m, d).getDay();
+      if (!filter.weekdays.includes(dow)) {
+        return false;
       }
     }
   }
-  return false;
+
+  return true;
 }
 
-export function getReportModeLabel(mode: ReportMode, targetValue: string): string {
+export function isSessionMatchingShiftAndTimeFilter(
+  dateStr: string,
+  classCfg: ClassConfig | null,
+  filter?: ReportFilterConfig
+): boolean {
+  const isExtra = isExtraSessionDateKey(dateStr);
+  const classShift: 'morning' | 'afternoon' = classCfg?.shift === 'afternoon' ? 'afternoon' : 'morning';
+  const shiftFilter: ReportShiftFilter = filter?.shiftFilter || 'all';
+
+  if (shiftFilter === 'morning') {
+    if (isExtra || classShift !== 'morning') return false;
+  } else if (shiftFilter === 'afternoon') {
+    if (isExtra || classShift !== 'afternoon') return false;
+  } else if (shiftFilter === 'extra') {
+    if (!isExtra) return false;
+  }
+
+  return true;
+}
+
+export function isRecordMatchingTimeWindow(
+  record: AttendanceRecord | undefined,
+  dateStr: string,
+  classCfg: ClassConfig | null,
+  filter?: ReportFilterConfig
+): boolean {
+  if (!filter?.enableTimeFilter || !filter.startTime || !filter.endTime) {
+    return true;
+  }
+  const isExtra = isExtraSessionDateKey(dateStr);
+  const effCfg = getEffectiveSessionConfig(classCfg, isExtra ? 'extra' : 'main');
+  let hm = effCfg.startTime || '07:00';
+
+  const ts =
+    record?.checkinTime ||
+    record?.excuseSubmittedAt ||
+    record?.excuseDecidedAt ||
+    record?.lastUpdatedByTeacherAt;
+  if (ts) {
+    const dt = new Date(ts);
+    hm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+
+  if (filter.startTime <= filter.endTime) {
+    return hm >= filter.startTime && hm <= filter.endTime;
+  }
+  // Overnight wrap
+  return hm >= filter.startTime || hm <= filter.endTime;
+}
+
+export function getReportModeLabel(
+  mode: ReportMode,
+  targetValue: string,
+  filter?: ReportFilterConfig
+): string {
+  let baseLabel = targetValue;
   if (mode === 'day') {
-    return `Ngày ${fmtDateVN(targetValue)}`;
-  }
-  if (mode === 'week') {
+    baseLabel = `Ngày ${fmtDateVN(targetValue)}`;
+  } else if (mode === 'week') {
     const { label } = getWeekRange(targetValue);
-    return label;
-  }
-  if (mode === 'month') {
+    baseLabel = label;
+  } else if (mode === 'month') {
     const parts = targetValue.split('-');
-    if (parts.length >= 2) return `Tháng ${parts[1]}/${parts[0]}`;
-    return `Tháng ${targetValue}`;
+    if (parts.length >= 2) baseLabel = `Tháng ${parts[1]}/${parts[0]}`;
+    else baseLabel = `Tháng ${targetValue}`;
+  } else if (mode === 'semester') {
+    baseLabel =
+      targetValue === 'HK1' ? 'Học kỳ 1 (Tháng 9 - Tháng 1)' : 'Học kỳ 2 (Tháng 2 - Tháng 8)';
+  } else if (mode === 'custom') {
+    const sDate = filter?.startDate || targetValue;
+    const eDate = filter?.endDate || sDate;
+    baseLabel = `Từ ngày ${fmtDateVN(sDate)} đến ngày ${fmtDateVN(eDate)}`;
   }
-  if (mode === 'semester') {
-    return targetValue === 'HK1' ? 'Học kỳ 1 (Tháng 9 - Tháng 1)' : 'Học kỳ 2 (Tháng 2 - Tháng 8)';
+
+  if (!filter) return baseLabel;
+
+  const extras: string[] = [];
+
+  if (mode !== 'day' && filter.weekdays && filter.weekdays.length > 0 && filter.weekdays.length < 7) {
+    const sorted = [...filter.weekdays].sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
+    const keyStr = sorted.join(',');
+    if (keyStr === '1,2,3,4,5') {
+      extras.push('Thứ 2 – Thứ 6');
+    } else if (keyStr === '1,2,3,4,5,6') {
+      extras.push('Thứ 2 – Thứ 7');
+    } else {
+      const dayNames: Record<number, string> = {
+        1: 'T2',
+        2: 'T3',
+        3: 'T4',
+        4: 'T5',
+        5: 'T6',
+        6: 'T7',
+        0: 'CN',
+      };
+      extras.push(sorted.map((d) => dayNames[d] || '').join(', '));
+    }
   }
-  return targetValue;
+
+  if (filter.shiftFilter && filter.shiftFilter !== 'all') {
+    if (filter.shiftFilter === 'morning') extras.push('Ca sáng');
+    else if (filter.shiftFilter === 'afternoon') extras.push('Ca chiều');
+    else if (filter.shiftFilter === 'extra') extras.push('Ca trái buổi / Học thêm');
+  }
+
+  if (filter.enableTimeFilter && filter.startTime && filter.endTime) {
+    extras.push(`Khung giờ ${filter.startTime} – ${filter.endTime}`);
+  }
+
+  if (filter.statusFilter && filter.statusFilter !== 'all') {
+    const statusLabels: Record<ReportStatusFilter, string> = {
+      all: 'Tất cả trạng thái',
+      all_absent: 'Vắng có phép & Không phép',
+      excused_only: 'Chỉ Vắng có phép',
+      unexcused_only: 'Chỉ Vắng không phép',
+      owing_paper: 'Chỉ Đang nợ đơn xin phép',
+      paid_paper: 'Chỉ Đã trả / Đã nộp đơn xin phép',
+      proxy_checkin: 'Chỉ Điểm danh hộ (Kèm ảnh & EXIF)',
+      late_only: 'Chỉ Đi muộn',
+    };
+    extras.push(statusLabels[filter.statusFilter]);
+  }
+
+  return extras.length > 0 ? `${baseLabel} • ${extras.join(' • ')}` : baseLabel;
+}
+
+export interface BghReportPreset extends ReportFilterConfig {
+  reportMode: ReportMode;
+}
+
+export function getBghReportPreset(): BghReportPreset {
+  const today = localDateKey();
+  const weekRange = getWeekRange(today);
+  return sGet<BghReportPreset>('bgh_report_preset', {
+    reportMode: 'week',
+    startDate: weekRange.start,
+    endDate: weekRange.end,
+    weekdays: [1, 2, 3, 4, 5],
+    shiftFilter: 'all',
+    enableTimeFilter: false,
+    startTime: '06:30',
+    endTime: '17:30',
+    statusFilter: 'all',
+  });
+}
+
+export function setBghReportPreset(preset: BghReportPreset): void {
+  sSet('bgh_report_preset', preset);
 }
 
 export function getClassReportConfirmationsMap(lop: string): Record<string, MonthlyReportSignoff> {
@@ -1645,7 +1806,8 @@ export function setPeriodReportConfirmation(
 export function getAttendanceReport(
   lop: string,
   mode: ReportMode,
-  targetValue: string
+  targetValue: string,
+  filter?: ReportFilterConfig
 ): ClassAttendanceReport {
   const roster = getRoster(lop);
   const slug = lopSlug(lop);
@@ -1653,7 +1815,7 @@ export function getAttendanceReport(
 
   const dayRecordsList: {
     date: string;
-    records: Record<string, { status: string }>;
+    records: Record<string, AttendanceRecord>;
     isFinalized: boolean;
   }[] = [];
 
@@ -1665,11 +1827,27 @@ export function getAttendanceReport(
       if (k && k.startsWith(prefix)) {
         const dateStr = k.replace(prefix, '');
         if (
-          isDateInReportRange(dateStr, mode, targetValue) &&
-          !isClassSessionBeforeAttendanceStart(dateStr, classCfg)
+          isDateInReportRange(dateStr, mode, targetValue, filter) &&
+          !isClassSessionBeforeAttendanceStart(dateStr, classCfg) &&
+          isSessionMatchingShiftAndTimeFilter(dateStr, classCfg, filter)
         ) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
+            if (filter?.enableTimeFilter && filter.startTime && filter.endTime) {
+              const isExtra = isExtraSessionDateKey(dateStr);
+              const effCfg = getEffectiveSessionConfig(classCfg, isExtra ? 'extra' : 'main');
+              const sessionStart = effCfg.startTime || '07:00';
+              const anyRecordMatches = Object.values(dayData.records).some((r) =>
+                isRecordMatchingTimeWindow(r, dateStr, classCfg, filter)
+              );
+              const sessionMatches =
+                filter.startTime <= filter.endTime
+                  ? sessionStart >= filter.startTime && sessionStart <= filter.endTime
+                  : sessionStart >= filter.startTime || sessionStart <= filter.endTime;
+              if (!anyRecordMatches && !sessionMatches) {
+                continue;
+              }
+            }
             dayRecordsList.push({
               date: dateStr,
               records: dayData.records,
@@ -1686,27 +1864,87 @@ export function getAttendanceReport(
   const totalDays = dayRecordsList.length;
   const finalizedDaysCount = dayRecordsList.filter((d) => d.isFinalized).length;
 
-  const statsMap: Record<string, { present: number; excused: number; absent: number }> = {};
+  const statsMap: Record<
+    string,
+    {
+      present: number;
+      late: number;
+      excused: number;
+      absent: number;
+      owingPaper: number;
+      paidPaper: number;
+      proxyCheckin: number;
+    }
+  > = {};
   roster.forEach((s) => {
-    statsMap[s.id] = { present: 0, excused: 0, absent: 0 };
+    statsMap[s.id] = {
+      present: 0,
+      late: 0,
+      excused: 0,
+      absent: 0,
+      owingPaper: 0,
+      paidPaper: 0,
+      proxyCheckin: 0,
+    };
   });
+
+  let classOwingPaper = 0;
+  let classPaidPaper = 0;
+  let classProxyCheckin = 0;
+  let classLate = 0;
 
   dayRecordsList.forEach((d) => {
     roster.forEach((s) => {
       const rec = d.records[s.id];
+      if (!isRecordMatchingTimeWindow(rec, d.date, classCfg, filter)) {
+        return;
+      }
       const st = rec?.status || 'none';
       if (st === 'present' || st === 'late') {
         statsMap[s.id].present++;
+        if (st === 'late') {
+          statsMap[s.id].late++;
+          classLate++;
+        }
       } else if (['excused_pending', 'excused_approved', 'excused_rejected'].includes(st)) {
         statsMap[s.id].excused++;
       } else if (st === 'absent') {
         statsMap[s.id].absent++;
       }
+
+      if (rec?.excuseDebtType === 'owing_paper') {
+        statsMap[s.id].owingPaper++;
+        classOwingPaper++;
+      } else if (
+        rec?.excuseDebtType === 'has_paper' ||
+        (Boolean(rec?.excusePhoto) &&
+          ['excused_pending', 'excused_approved'].includes(st))
+      ) {
+        statsMap[s.id].paidPaper++;
+        classPaidPaper++;
+      }
+
+      if (
+        st === 'proxy_pending' ||
+        rec?.checkinSource === 'monitor_proxy' ||
+        Boolean(rec?.proxyPhoto)
+      ) {
+        statsMap[s.id].proxyCheckin++;
+        classProxyCheckin++;
+      }
     });
   });
 
   const studentsStats: StudentReportStats[] = roster.map((s) => {
-    const st = statsMap[s.id] || { present: 0, excused: 0, absent: 0 };
+    const st = statsMap[s.id] || {
+      present: 0,
+      late: 0,
+      excused: 0,
+      absent: 0,
+      owingPaper: 0,
+      paidPaper: 0,
+      proxyCheckin: 0,
+    };
     const recordedCount = totalDays;
     const rate = recordedCount > 0 ? Math.round((st.present / recordedCount) * 100) : 0;
     return {
@@ -1714,8 +1952,12 @@ export function getAttendanceReport(
       name: s.name,
       totalSessions: recordedCount,
       presentCount: st.present,
+      lateCount: st.late,
       excusedCount: st.excused,
       absentCount: st.absent,
+      owingPaperCount: st.owingPaper,
+      paidPaperCount: st.paidPaper,
+      proxyCheckinCount: st.proxyCheckin,
       rate,
     };
   });
@@ -1724,6 +1966,10 @@ export function getAttendanceReport(
     lop,
     totalDaysRecorded: totalDays,
     finalizedDaysCount,
+    owingPaperCount: classOwingPaper,
+    paidPaperCount: classPaidPaper,
+    proxyCheckinCount: classProxyCheckin,
+    lateCount: classLate,
     students: studentsStats,
   };
 }
@@ -1731,7 +1977,8 @@ export function getAttendanceReport(
 export function getDetailedAbsenceRecords(
   lop: string,
   mode: ReportMode,
-  targetValue: string
+  targetValue: string,
+  filter?: ReportFilterConfig
 ): DetailedAbsenceRecord[] {
   const roster = getRoster(lop);
   const slug = lopSlug(lop);
@@ -1744,6 +1991,7 @@ export function getDetailedAbsenceRecords(
   });
 
   const classCfg = getClassConfig(lop);
+  const statusFilter: ReportStatusFilter = filter?.statusFilter || 'all';
 
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -1751,26 +1999,97 @@ export function getDetailedAbsenceRecords(
       if (k && k.startsWith(prefix)) {
         const dateStr = k.replace(prefix, '');
         if (
-          isDateInReportRange(dateStr, mode, targetValue) &&
-          !isClassSessionBeforeAttendanceStart(dateStr, classCfg)
+          isDateInReportRange(dateStr, mode, targetValue, filter) &&
+          !isClassSessionBeforeAttendanceStart(dateStr, classCfg) &&
+          isSessionMatchingShiftAndTimeFilter(dateStr, classCfg, filter)
         ) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
+            const isExtra = isExtraSessionDateKey(dateStr);
+            const sessionShift: 'morning' | 'afternoon' | 'extra' = isExtra
+              ? 'extra'
+              : classCfg?.shift === 'afternoon'
+              ? 'afternoon'
+              : 'morning';
+
             Object.entries(dayData.records).forEach(([studentId, record]) => {
-              if (record.status !== 'present' && record.status !== 'none') {
+              if (!isRecordMatchingTimeWindow(record, dateStr, classCfg, filter)) {
+                return;
+              }
+
+              const st = record.status;
+              const isProxyRecord =
+                st === 'proxy_pending' ||
+                record.checkinSource === 'monitor_proxy' ||
+                Boolean(record.proxyPhoto);
+              const isPaidPaperRecord =
+                record.excuseDebtType === 'has_paper' ||
+                (Boolean(record.excusePhoto) &&
+                  (st === 'excused_approved' || st === 'excused_pending'));
+
+              let shouldInclude = false;
+
+              if (statusFilter === 'late_only') {
+                shouldInclude = st === 'late';
+              } else if (statusFilter === 'excused_only') {
+                shouldInclude = st === 'excused_approved' || st === 'excused_pending';
+              } else if (statusFilter === 'unexcused_only') {
+                shouldInclude = st === 'absent' || st === 'excused_rejected';
+              } else if (statusFilter === 'owing_paper') {
+                shouldInclude = record.excuseDebtType === 'owing_paper';
+              } else if (statusFilter === 'paid_paper') {
+                shouldInclude = isPaidPaperRecord;
+              } else if (statusFilter === 'proxy_checkin') {
+                shouldInclude = isProxyRecord;
+              } else if (statusFilter === 'all_absent') {
+                shouldInclude =
+                  st === 'absent' ||
+                  st === 'excused_approved' ||
+                  st === 'excused_pending' ||
+                  st === 'excused_rejected';
+              } else {
+                // 'all': Include all absences, excuses (owing/paid paper), late records, and proxy check-in records (with photo & EXIF)
+                shouldInclude =
+                  (st !== 'present' && st !== 'none') ||
+                  isProxyRecord ||
+                  Boolean(record.excuseDebtType) ||
+                  Boolean(record.excusePhoto);
+              }
+
+              if (shouldInclude) {
                 result.push({
                   lop,
+                  shift: sessionShift,
                   date: dateStr,
                   studentId: studentId,
                   name: studentNameMap[studentId] || record.name || 'Unknown',
                   status: record.status,
+                  checkinSource: record.checkinSource,
+                  distance: record.distance,
+                  flagged: record.flagged,
+                  flagReason: record.flagReason,
                   excuseReason: record.excuseReason,
                   excusePhoto: record.excusePhoto,
                   excusePhotoCaptureTime: record.excusePhotoCaptureTime,
                   excuseDebtType: record.excuseDebtType,
+                  debtSupplementDeadline: record.debtSupplementDeadline,
+                  isLateExcuse: record.isLateExcuse,
+                  isLockedAbsent: record.isLockedAbsent,
+                  lockedPenaltyReason: record.lockedPenaltyReason,
+                  proxyPhoto: record.proxyPhoto,
+                  proxyPhotoCaptureTime: record.proxyPhotoCaptureTime,
+                  proxyPhotoMetadata: record.proxyPhotoMetadata,
+                  proxyLat: record.proxyLat,
+                  proxyLng: record.proxyLng,
+                  proxyAccuracy: record.proxyAccuracy,
+                  checkinLat: record.checkinLat,
+                  checkinLng: record.checkinLng,
+                  checkinAccuracy: record.checkinAccuracy,
                   checkinTime: record.checkinTime,
                   excuseSubmittedAt: record.excuseSubmittedAt,
                   excuseDecidedAt: record.excuseDecidedAt,
+                  lastUpdatedByTeacherAt: record.lastUpdatedByTeacherAt,
+                  lastUpdatedAction: record.lastUpdatedAction,
                   note: record.note,
                 });
               }
@@ -1789,18 +2108,35 @@ export function getDetailedAbsenceRecords(
 
 export function getSchoolAttendanceReport(
   mode: ReportMode,
-  targetValue: string
+  targetValue: string,
+  filter?: ReportFilterConfig
 ): SchoolAttendanceReport {
-  const classList = getLopList();
+  const allClasses = getLopList();
+  const shiftFilter: ReportShiftFilter = filter?.shiftFilter || 'all';
+
+  const classList = allClasses.filter((lop) => {
+    const cfg = getClassConfig(lop);
+    const classShift = cfg?.shift === 'afternoon' ? 'afternoon' : 'morning';
+    if (shiftFilter === 'morning') return classShift === 'morning';
+    if (shiftFilter === 'afternoon') return classShift === 'afternoon';
+    return true;
+  });
+
   const classes: ClassSummaryReport[] = [];
   let totalStudents = 0;
   let totalPresent = 0;
+  let totalLate = 0;
   let totalExcused = 0;
   let totalAbsent = 0;
+  let totalOwingPaper = 0;
+  let totalPaidPaper = 0;
+  let totalProxyCheckin = 0;
   let totalSessionsSum = 0;
 
   classList.forEach((lop) => {
-    const classReport = getAttendanceReport(lop, mode, targetValue);
+    const cfg = getClassConfig(lop);
+    const classShift: 'morning' | 'afternoon' = cfg?.shift === 'afternoon' ? 'afternoon' : 'morning';
+    const classReport = getAttendanceReport(lop, mode, targetValue, filter);
     const roster = getRoster(lop);
     const numStudents = roster.length;
     totalStudents += numStudents;
@@ -1819,18 +2155,27 @@ export function getSchoolAttendanceReport(
     const rate = totalPossibleSlots > 0 ? Math.round((classPresent / totalPossibleSlots) * 100) : 0;
 
     totalPresent += classPresent;
+    totalLate += classReport.lateCount || 0;
     totalExcused += classExcused;
     totalAbsent += classAbsent;
+    totalOwingPaper += classReport.owingPaperCount || 0;
+    totalPaidPaper += classReport.paidPaperCount || 0;
+    totalProxyCheckin += classReport.proxyCheckinCount || 0;
     totalSessionsSum += classReport.totalDaysRecorded;
 
     classes.push({
       lop,
+      shift: classShift,
       totalStudents: numStudents,
       totalDaysRecorded: classReport.totalDaysRecorded,
       finalizedDaysCount: classReport.finalizedDaysCount || 0,
       presentCount: classPresent,
+      lateCount: classReport.lateCount || 0,
       excusedCount: classExcused,
       absentCount: classAbsent,
+      owingPaperCount: classReport.owingPaperCount || 0,
+      paidPaperCount: classReport.paidPaperCount || 0,
+      proxyCheckinCount: classReport.proxyCheckinCount || 0,
       rate,
       monthlySignoff: getPeriodReportConfirmation(lop, mode, targetValue),
     });
@@ -1850,8 +2195,12 @@ export function getSchoolAttendanceReport(
     totalStudents,
     totalSessionsRecorded: totalSessionsSum,
     totalPresent,
+    totalLate,
     totalExcused,
     totalAbsent,
+    totalOwingPaper,
+    totalPaidPaper,
+    totalProxyCheckin,
     schoolRate,
     classes,
   };
@@ -1859,12 +2208,22 @@ export function getSchoolAttendanceReport(
 
 export function getAllDetailedAbsenceRecords(
   mode: ReportMode,
-  targetValue: string
+  targetValue: string,
+  filter?: ReportFilterConfig
 ): DetailedAbsenceRecord[] {
-  const classList = getLopList();
+  const allClasses = getLopList();
+  const shiftFilter: ReportShiftFilter = filter?.shiftFilter || 'all';
+  const classList = allClasses.filter((lop) => {
+    const cfg = getClassConfig(lop);
+    const classShift = cfg?.shift === 'afternoon' ? 'afternoon' : 'morning';
+    if (shiftFilter === 'morning') return classShift === 'morning';
+    if (shiftFilter === 'afternoon') return classShift === 'afternoon';
+    return true;
+  });
+
   let allAbsences: DetailedAbsenceRecord[] = [];
   classList.forEach((lop) => {
-    const recs = getDetailedAbsenceRecords(lop, mode, targetValue);
+    const recs = getDetailedAbsenceRecords(lop, mode, targetValue, filter);
     allAbsences = allAbsences.concat(recs);
   });
   return allAbsences.sort((a, b) => b.date.localeCompare(a.date));

@@ -193,15 +193,42 @@ export interface DayData {
 
 export type UserRole = 'teacher' | 'student' | 'admin' | 'union';
 
-export type ReportMode = 'day' | 'week' | 'month' | 'semester';
+export type ReportMode = 'day' | 'week' | 'month' | 'semester' | 'custom';
+
+export type ReportShiftFilter = 'all' | 'morning' | 'afternoon' | 'extra';
+
+export type ReportStatusFilter =
+  | 'all'
+  | 'all_absent'
+  | 'excused_only'
+  | 'unexcused_only'
+  | 'owing_paper'
+  | 'paid_paper'
+  | 'proxy_checkin'
+  | 'late_only';
+
+export interface ReportFilterConfig {
+  startDate?: string; // YYYY-MM-DD (used when mode === 'custom')
+  endDate?: string; // YYYY-MM-DD (used when mode === 'custom')
+  weekdays?: number[]; // 1 = T2, 2 = T3, 3 = T4, 4 = T5, 5 = T6, 6 = T7, 0 = CN
+  shiftFilter?: ReportShiftFilter; // 'all' | 'morning' | 'afternoon' | 'extra'
+  enableTimeFilter?: boolean; // filter records/sessions by time window
+  startTime?: string; // "HH:MM" 24h
+  endTime?: string; // "HH:MM" 24h
+  statusFilter?: ReportStatusFilter; // filter detailed records by status
+}
 
 export interface StudentReportStats {
   studentId: string;
   name: string;
   totalSessions: number;
   presentCount: number;
+  lateCount?: number;
   excusedCount: number;
   absentCount: number;
+  owingPaperCount?: number;
+  paidPaperCount?: number;
+  proxyCheckinCount?: number;
   rate: number;
 }
 
@@ -209,6 +236,10 @@ export interface ClassAttendanceReport {
   lop: string;
   totalDaysRecorded: number;
   finalizedDaysCount?: number;
+  owingPaperCount?: number;
+  paidPaperCount?: number;
+  proxyCheckinCount?: number;
+  lateCount?: number;
   students: StudentReportStats[];
 }
 
@@ -218,9 +249,14 @@ export interface ClassSummaryReport {
   totalDaysRecorded: number;
   finalizedDaysCount?: number;
   presentCount: number;
+  lateCount?: number;
   excusedCount: number;
   absentCount: number;
+  owingPaperCount?: number;
+  paidPaperCount?: number;
+  proxyCheckinCount?: number;
   rate: number;
+  shift?: 'morning' | 'afternoon';
   monthlySignoff?: MonthlyReportSignoff | null;
 }
 
@@ -231,25 +267,49 @@ export interface SchoolAttendanceReport {
   totalStudents: number;
   totalSessionsRecorded: number;
   totalPresent: number;
+  totalLate?: number;
   totalExcused: number;
   totalAbsent: number;
+  totalOwingPaper?: number;
+  totalPaidPaper?: number;
+  totalProxyCheckin?: number;
   schoolRate: number;
   classes: ClassSummaryReport[];
 }
 
 export interface DetailedAbsenceRecord {
   lop?: string;
+  shift?: 'morning' | 'afternoon' | 'extra';
   date: string;
   studentId: string;
   name: string;
   status: AttendanceStatus;
+  checkinSource?: 'gps' | 'manual' | 'monitor_proxy';
+  distance?: number;
+  flagged?: boolean;
+  flagReason?: string;
   excuseReason?: string;
   excusePhoto?: string | null;
   excusePhotoCaptureTime?: string | null;
   excuseDebtType?: 'has_paper' | 'owing_paper';
+  debtSupplementDeadline?: string;
+  isLateExcuse?: boolean;
+  isLockedAbsent?: boolean;
+  lockedPenaltyReason?: string;
+  proxyPhoto?: string | null;
+  proxyPhotoCaptureTime?: string | null;
+  proxyPhotoMetadata?: PhotoExifMetadata | null;
+  proxyLat?: number;
+  proxyLng?: number;
+  proxyAccuracy?: number;
+  checkinLat?: number;
+  checkinLng?: number;
+  checkinAccuracy?: number;
   checkinTime?: number;
   excuseSubmittedAt?: number;
   excuseDecidedAt?: number;
+  lastUpdatedByTeacherAt?: number;
+  lastUpdatedAction?: string;
   note?: string;
 }
 
