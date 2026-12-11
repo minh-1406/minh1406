@@ -488,9 +488,68 @@ export function ensureLopInList(lop: string): void {
   }
 }
 
+function resolveAlternateLopSlugs(lop: string): string[] {
+  const clean = String(lop || '').trim();
+  if (!clean) return [];
+  const primary = lopSlug(clean);
+  const candidates: string[] = [];
+  const pushUnique = (s: string) => {
+    if (s && s !== primary && !candidates.includes(s)) {
+      candidates.push(s);
+    }
+  };
+  pushUnique(lopSlug(clean.toUpperCase()));
+  const list = getLopList();
+  const matched = list.find((c) => c.trim().toLowerCase() === clean.toLowerCase());
+  if (matched) {
+    pushUnique(lopSlug(matched));
+  }
+  return candidates;
+}
+
+export function normalizeStudentIdInput(rawId: string): string {
+  return String(rawId || '')
+    .replace(/[\uFEFF\u200B-\u200D\u00A0]/g, '')
+    .trim();
+}
+
+export function findExactStudentInRoster(
+  roster: Student[],
+  rawInputId: string
+): Student | undefined {
+  const clean = normalizeStudentIdInput(rawInputId);
+  if (!clean || !Array.isArray(roster) || roster.length === 0) return undefined;
+  const lower = clean.toLowerCase();
+
+  // 1. Strict exact match (trimmed, case-insensitive, stripped invisible BOM/zero-width chars)
+  const exact = roster.find((s) => normalizeStudentIdInput(s.id).toLowerCase() === lower);
+  if (exact) return exact;
+
+  // 2. Leading-zero numeric equivalence ONLY when input is pure digits AND uniquely matches 1 student
+  // (e.g. roster has "01" and student types "1", or vice versa). Never matches substrings like "1" -> "10".
+  if (/^\d+$/.test(clean)) {
+    const strippedNum = clean.replace(/^0+/, '') || '0';
+    const numericMatches = roster.filter((s) => {
+      const sid = normalizeStudentIdInput(s.id);
+      return /^\d+$/.test(sid) && (sid.replace(/^0+/, '') || '0') === strippedNum;
+    });
+    if (numericMatches.length === 1) {
+      return numericMatches[0];
+    }
+  }
+
+  return undefined;
+}
+
 export function getRoster(lop: string): Student[] {
   if (!lop) return [];
-  return sGet<Student[]>('roster:' + lopSlug(lop), []);
+  const primary = sGet<Student[]>('roster:' + lopSlug(lop), []);
+  if (Array.isArray(primary) && primary.length > 0) return primary;
+  for (const altSlug of resolveAlternateLopSlugs(lop)) {
+    const alt = sGet<Student[]>('roster:' + altSlug, []);
+    if (Array.isArray(alt) && alt.length > 0) return alt;
+  }
+  return primary;
 }
 
 export function setRoster(lop: string, students: Student[]): boolean {
@@ -501,7 +560,30 @@ export function setRoster(lop: string, students: Student[]): boolean {
 
 export function getClassConfig(lop: string): ClassConfig | null {
   if (!lop) return null;
-  return sGet<ClassConfig | null>('classConfig:' + lopSlug(lop), null);
+  const primary = sGet<ClassConfig | null>('classConfig:' + lopSlug(lop), null);
+  if (primary && (primary.lat !== 0 || primary.enableExtraShift)) return primary;
+  for (const altSlug of resolveAlternateLopSlugs(lop)) {
+    const alt = sGet<ClassConfig | null>('classConfig:' + altSlug, null);
+    if (alt && (alt.lat !== 0 || alt.enableExtraShift)) return alt;
+  }
+  if (primary) return primary;
+  for (const altSlug of resolveAlternateLopSlugs(lop)) {
+    const alt = sGet<ClassConfig | null>('classConfig:' + altSlug, null);
+    if (alt) return alt;
+  }
+  return null;
+}
+
+export function getEffectiveClassConfig(lop: string): ClassConfig | null {
+  const cfg = getClassConfig(lop);
+  if (cfg && (cfg.lat !== 0 || cfg.enableExtraShift)) {
+    return cfg;
+  }
+  const schoolGps = getSchoolDefaultGps();
+  if (schoolGps && (schoolGps.lat !== 0 || schoolGps.lng !== 0)) {
+    return buildClassConfigWithGps(cfg, schoolGps);
+  }
+  return cfg;
 }
 
 export function setClassConfig(lop: string, cfg: ClassConfig): boolean {

@@ -4,10 +4,10 @@
   "outputDirectory": "dist",
   "functions": {
     "api/ssr.ts": {
-      "includeFiles": "{dist/index.html,firebase-applet-config.json}"
+      "includeFiles": "{dist/index.html,firebase-applet-config.json,public/pdl-logo.png}"
     },
     "api/school-manifest.ts": {
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,public/pdl-logo.png}"
     },
     "api/school-icon.ts": {
       "includeFiles": "{firebase-applet-config.json,public/**}"

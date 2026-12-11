@@ -475,7 +475,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   };
 
   // Save class configuration
-  const handleSaveConfig = () => {
+  const handleSaveConfig = async () => {
     if (!selectedLop) {
       showFeedback('Vui lòng tạo lớp học trước.', 'error');
       return;
@@ -506,7 +506,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
     };
     setConfig(newCfg);
     setClassConfig(selectedLop, newCfg);
-    syncSaveClassConfig(selectedLop, newCfg);
+    const savedToCloud = await syncSaveClassConfig(selectedLop, newCfg);
     const extraLogText = newCfg.enableExtraShift
       ? ` • Trái buổi: Bật (${newCfg.extraStartTime}-${newCfg.extraEndTime}, +${newCfg.extraLateMinutes}p trễ)`
       : ' • Trái buổi: Tắt';
@@ -517,7 +517,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       actionTitle: 'GVCN lưu cấu hình GPS & Khung giờ',
       details: `Bán kính: ${newCfg.radius}m • Giờ mở: ${newCfg.startTime} - ${newCfg.endTime} (+${effectiveLate}p trễ) • Hạn duyệt phép: ${newCfg.excuseDeadline}${extraLogText}`,
     });
-    showFeedback(`Đã lưu cấu hình vị trí & khung giờ cho lớp ${selectedLop}`);
+    if (savedToCloud) {
+      showFeedback(`Đã lưu và đồng bộ cấu hình vị trí & khung giờ cho lớp ${selectedLop} lên hệ thống!`);
+    } else {
+      showFeedback(
+        `Đã lưu tạm trên máy GVCN nhưng CHƯA đồng bộ được lên máy chủ (mạng yếu hoặc hệ thống đang quá tải). Vui lòng bấm "Lưu cấu hình lớp" lại sau vài giây để điện thoại học sinh nhận được cấu hình!`,
+        'error'
+      );
+    }
     loadClassData();
   };
 

@@ -42,8 +42,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.setHeader(
         'Cache-Control',
         parsed.searchParams.get('v')
-          ? 'public, max-age=86400'
-          : 'no-store, no-cache, must-revalidate'
+          ? 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+          : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400'
       );
       res.end(customPng);
       return;

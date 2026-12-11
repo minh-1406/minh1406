@@ -55,7 +55,9 @@ async function startServer() {
       res.setHeader('Content-Type', 'image/png');
       res.setHeader(
         'Cache-Control',
-        req.query.v ? 'public, max-age=86400' : 'no-store, no-cache, must-revalidate'
+        req.query.v
+          ? 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+          : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400'
       );
       res.send(customPng);
       return;

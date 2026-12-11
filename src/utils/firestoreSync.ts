@@ -532,6 +532,8 @@ export async function syncFetchClassPin(lop: string, force = false): Promise<Cla
 
 /**
  * Fetch only 1 class's roster, config, and today's day doc for StudentView (~3 reads)
+ * Supports case-insensitive class slug resolution (so old QR links like ?lop=10a1 always match 10A1)
+ * and never caches an unconfigured/missing class config in the dedup map.
  */
 export async function syncStudentClassData(lop: string, force = false): Promise<void> {
   const clean = (lop || '').trim();
@@ -539,24 +541,78 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
   const schoolId = getSchoolId();
   const slug = lopSlug(clean);
   const today = localDateKey();
+  const cacheKey = `studentClass:${schoolId}:${slug}:${today}`;
 
   return runDeduplicatedSync<void>(
-    `studentClass:${schoolId}:${slug}:${today}`,
+    cacheKey,
     async () => {
+      let hasValidConfig = false;
       try {
         const cols = getSchoolCollections(schoolId);
-        const [rosterDoc, configDoc, dayDoc, extraDayDoc] = await Promise.all([
+
+        // Build candidate class slugs (exact, uppercase, and known classIndex case-insensitive match)
+        const candidateSlugs: string[] = [slug];
+        const upperSlug = lopSlug(clean.toUpperCase());
+        if (upperSlug && !candidateSlugs.includes(upperSlug)) {
+          candidateSlugs.push(upperSlug);
+        }
+        const knownClasses = sGet<string[]>(ROSTER_LIST_KEY, []);
+        const matchedClass = Array.isArray(knownClasses)
+          ? knownClasses.find((c) => c.trim().toLowerCase() === clean.toLowerCase())
+          : undefined;
+        if (matchedClass) {
+          const matchedSlug = lopSlug(matchedClass);
+          if (matchedSlug && !candidateSlugs.includes(matchedSlug)) {
+            candidateSlugs.push(matchedSlug);
+          }
+        }
+
+        let resolvedSlug = slug;
+        let [rosterDoc, configDoc, dayDoc, extraDayDoc] = await Promise.all([
           getDoc(doc(cols.rostersCol, slug)),
           getDoc(doc(cols.configsCol, slug)),
           getDoc(doc(cols.daysCol, `${slug}_${today}`)),
           getDoc(doc(cols.daysCol, `${slug}_${today}_extra`)),
         ]);
 
+        // Fallback to alternate casing slugs if primary config or roster doc was not found
+        if (!configDoc.exists() || !rosterDoc.exists()) {
+          for (const altSlug of candidateSlugs.slice(1)) {
+            const [altRoster, altConfig] = await Promise.all([
+              !rosterDoc.exists() ? getDoc(doc(cols.rostersCol, altSlug)) : Promise.resolve(rosterDoc),
+              !configDoc.exists() ? getDoc(doc(cols.configsCol, altSlug)) : Promise.resolve(configDoc),
+            ]);
+            if (altConfig.exists() || altRoster.exists()) {
+              resolvedSlug = altSlug;
+              if (!rosterDoc.exists() && altRoster.exists()) rosterDoc = altRoster;
+              if (!configDoc.exists() && altConfig.exists()) configDoc = altConfig;
+              if (!dayDoc.exists()) {
+                dayDoc = await getDoc(doc(cols.daysCol, `${altSlug}_${today}`));
+              }
+              if (!extraDayDoc.exists()) {
+                extraDayDoc = await getDoc(doc(cols.daysCol, `${altSlug}_${today}_extra`));
+              }
+              break;
+            }
+          }
+        }
+
         if (rosterDoc.exists() && rosterDoc.data().students) {
-          sSet('roster:' + slug, rosterDoc.data().students);
+          const students = rosterDoc.data().students;
+          sSet('roster:' + resolvedSlug, students);
+          if (resolvedSlug !== slug) {
+            sSet('roster:' + slug, students);
+          }
         }
         if (configDoc.exists() && configDoc.data().config) {
-          sSet('classConfig:' + slug, configDoc.data().config);
+          const cfg = configDoc.data().config as ClassConfig;
+          sSet('classConfig:' + resolvedSlug, cfg);
+          if (resolvedSlug !== slug) {
+            sSet('classConfig:' + slug, cfg);
+          }
+          if (cfg && (cfg.lat !== 0 || cfg.enableExtraShift)) {
+            hasValidConfig = true;
+          }
         }
         if (dayDoc.exists()) {
           const data = dayDoc.data();
@@ -571,7 +627,10 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
             deletedAt: data.deletedAt || undefined,
             dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
           };
-          sSet(`day:${slug}:${today}`, dayData);
+          sSet(`day:${resolvedSlug}:${today}`, dayData);
+          if (resolvedSlug !== slug) {
+            sSet(`day:${slug}:${today}`, dayData);
+          }
         }
         if (extraDayDoc.exists()) {
           const data = extraDayDoc.data();
@@ -586,10 +645,20 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
             deletedAt: data.deletedAt || undefined,
             dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
           };
-          sSet(`day:${slug}:${today}_extra`, extraDayData);
+          sSet(`day:${resolvedSlug}:${today}_extra`, extraDayData);
+          if (resolvedSlug !== slug) {
+            sSet(`day:${slug}:${today}_extra`, extraDayData);
+          }
         }
       } catch (e) {
         logFirestoreIssue('Error syncing student class data', e);
+      } finally {
+        // Never lock out retries if config wasn't found yet (e.g. GVCN just saved it moments later)
+        if (!hasValidConfig) {
+          queueMicrotask(() => {
+            lastSuccessSyncAtMap.delete(cacheKey);
+          });
+        }
       }
     },
     () => undefined,
@@ -1383,20 +1452,35 @@ export async function syncSaveRoster(lop: string, students: Student[]): Promise<
 }
 
 /**
- * Save class config to Firestore & localStorage
+ * Save class config to Firestore & localStorage (with 1 automatic retry & boolean confirmation)
  */
-export async function syncSaveClassConfig(lop: string, cfg: ClassConfig): Promise<void> {
+export async function syncSaveClassConfig(lop: string, cfg: ClassConfig): Promise<boolean> {
   const clean = lop.trim();
-  if (!clean) return;
+  if (!clean) return false;
   const slug = lopSlug(clean);
   sSet('classConfig:' + slug, cfg);
 
-  try {
+  const tryWrite = async () => {
     const cols = getSchoolCollections();
-    await setDoc(doc(cols.configsCol, slug), { config: cfg }, { merge: true });
+    await Promise.all([
+      setDoc(doc(cols.configsCol, slug), { config: cfg, lop: clean, updatedAt: Date.now() }, { merge: true }),
+      setDoc(doc(cols.classesCol, slug), { lop: clean }, { merge: true }),
+    ]);
     invalidateSyncCache(`studentClass:${getSchoolId()}:${slug}`);
-  } catch (e) {
-    logFirestoreIssue('Error saving class config to Firestore', e);
+  };
+
+  try {
+    await tryWrite();
+    return true;
+  } catch (firstErr) {
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      await tryWrite();
+      return true;
+    } catch (e) {
+      logFirestoreIssue('Error saving class config to Firestore', e || firstErr);
+      return false;
+    }
   }
 }
 

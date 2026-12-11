@@ -9,10 +9,47 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const VALID_ROLES = new Set(['student', 'teacher', 'admin', 'union']);
-const META_CACHE_TTL_MS = 30_000;
-const EMPTY_LOGO_CACHE_TTL_MS = 2_000;
+const META_CACHE_TTL_MS = 15 * 60_000;
+const EMPTY_LOGO_CACHE_TTL_MS = 5_000;
 const schoolMetaCache = new Map();
 const renderedIconCache = new Map();
+
+const BUNDLED_SCHOOL_LOGOS = {
+  truong_thpt_phan_dang_luu: 'pdl-logo.png',
+  thpt_phan_dang_luu: 'pdl-logo.png',
+};
+
+function resolvePublicOrDistAsset(fileName) {
+  if (!fileName) return '';
+  const cleanName = String(fileName).replace(/^\/+/, '');
+  const roots = [
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(PROJECT_ROOT, 'dist'),
+    path.resolve(process.cwd(), 'public'),
+    path.resolve(PROJECT_ROOT, 'public'),
+  ];
+  for (const root of roots) {
+    const candidate = path.join(root, cleanName);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+export function getBundledSchoolLogoPath(schoolId) {
+  const slug = toSchoolSlug(schoolId);
+  const fileName = BUNDLED_SCHOOL_LOGOS[slug];
+  if (!fileName) return '';
+  return resolvePublicOrDistAsset(fileName);
+}
+
+function hasUsableSchoolLogo(meta) {
+  return Boolean(
+    (meta?.logoDataUrl && meta.logoDataUrl.startsWith('data:image/')) ||
+      (meta?.logoFilePath && fs.existsSync(meta.logoFilePath))
+  );
+}
 
 function loadFirebaseConfig() {
   const candidates = [
@@ -141,6 +178,33 @@ export function invalidateSchoolMetaCache(rawSchoolId) {
   }
 }
 
+function buildBundledFallbackMeta(schoolId, displayName, bundledLogoPath) {
+  let fileVersion = 'fallback';
+  let logoHash = '';
+  if (bundledLogoPath && fs.existsSync(bundledLogoPath)) {
+    try {
+      const stat = fs.statSync(bundledLogoPath);
+      logoHash = quickHash(`bundled:${path.basename(bundledLogoPath)}:${stat.size}`);
+      fileVersion = crypto
+        .createHash('sha1')
+        .update(`${schoolId}|${displayName}|bundled:${path.basename(bundledLogoPath)}|${stat.size}`)
+        .digest('hex')
+        .slice(0, 10);
+    } catch {
+      fileVersion = 'bundled';
+    }
+  }
+  return {
+    schoolId,
+    displayName,
+    logoDataUrl: '',
+    logoFilePath: bundledLogoPath || '',
+    logoHash,
+    version: fileVersion,
+    fetchedAt: Date.now(),
+  };
+}
+
 export async function fetchSchoolBrandingMeta(rawSchoolId) {
   const schoolId = toSchoolSlug(rawSchoolId) || 'default';
   const fallbackName =
@@ -149,21 +213,15 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
       : schoolId !== 'default'
       ? schoolId.replace(/_/g, ' ').toUpperCase()
       : 'DEFAULT';
+  const bundledLogoPath = getBundledSchoolLogoPath(schoolId);
 
   if (schoolId === 'default' || !firebaseConfig) {
-    return {
-      schoolId,
-      displayName: fallbackName,
-      logoDataUrl: '',
-      logoHash: '',
-      version: 'default',
-      fetchedAt: Date.now(),
-    };
+    return buildBundledFallbackMeta(schoolId, fallbackName, bundledLogoPath);
   }
 
   const cached = schoolMetaCache.get(schoolId);
   if (cached) {
-    const ttl = cached.logoDataUrl ? META_CACHE_TTL_MS : EMPTY_LOGO_CACHE_TTL_MS;
+    const ttl = hasUsableSchoolLogo(cached) ? META_CACHE_TTL_MS : EMPTY_LOGO_CACHE_TTL_MS;
     if (Date.now() - cached.fetchedAt < ttl) {
       return cached;
     }
@@ -178,7 +236,7 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
     )}/settings?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 5000);
     const resp = await fetch(endpoint, { signal: controller.signal });
     clearTimeout(timer);
 
@@ -186,8 +244,22 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
       const json = await resp.json();
       const displayName =
         (json?.fields?.schoolDisplayName?.stringValue || '').trim() || fallbackName;
-      const logoDataUrl = (json?.fields?.schoolLogo?.stringValue || '').trim();
-      const logoHash = logoDataUrl ? quickHash(logoDataUrl) : '';
+      const rawLogo = (json?.fields?.schoolLogo?.stringValue || '').trim();
+      const logoDataUrl = rawLogo.startsWith('data:image/') ? rawLogo : '';
+      let logoFilePath = '';
+      if (!logoDataUrl) {
+        if (rawLogo.startsWith('/')) {
+          logoFilePath = resolvePublicOrDistAsset(rawLogo);
+        }
+        if (!logoFilePath && bundledLogoPath) {
+          logoFilePath = bundledLogoPath;
+        }
+      }
+      const logoHash = logoDataUrl
+        ? quickHash(logoDataUrl)
+        : logoFilePath
+        ? quickHash(`bundled:${path.basename(logoFilePath)}`)
+        : '';
       const version = crypto
         .createHash('sha1')
         .update(`${schoolId}|${displayName}|${logoDataUrl.length}|${logoHash}`)
@@ -198,6 +270,7 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
         schoolId,
         displayName,
         logoDataUrl,
+        logoFilePath,
         logoHash,
         version,
         fetchedAt: Date.now(),
@@ -211,18 +284,18 @@ export async function fetchSchoolBrandingMeta(rawSchoolId) {
     console.warn(`[branding] Firestore lookup failed for ${schoolId}:`, err);
   }
 
-  if (cached) {
+  // Keep last-known-good cached metadata (including custom uploaded logo) if Firestore is rate-limited/offline
+  if (cached && hasUsableSchoolLogo(cached)) {
     return cached;
   }
 
-  return {
-    schoolId,
-    displayName: fallbackName,
-    logoDataUrl: '',
-    logoHash: '',
-    version: 'fallback',
-    fetchedAt: Date.now(),
-  };
+  const fallbackMeta = buildBundledFallbackMeta(schoolId, fallbackName, bundledLogoPath);
+  if (hasUsableSchoolLogo(fallbackMeta)) {
+    // Cache bundled fallback briefly so we still retry Firestore after a short cooldown without hammering it
+    fallbackMeta.fetchedAt = Date.now() - (META_CACHE_TTL_MS - 60_000);
+    schoolMetaCache.set(schoolId, fallbackMeta);
+  }
+  return fallbackMeta;
 }
 
 export function getDefaultIconPath(variant, preferDist = true) {
@@ -256,7 +329,7 @@ export function getDefaultIconPath(variant, preferDist = true) {
 
 export async function renderSchoolPngIcon(schoolId, variant) {
   const meta = await fetchSchoolBrandingMeta(schoolId);
-  if (!meta.logoDataUrl || !meta.logoDataUrl.startsWith('data:image/')) {
+  if (!hasUsableSchoolLogo(meta)) {
     return null;
   }
 
@@ -266,11 +339,19 @@ export async function renderSchoolPngIcon(schoolId, variant) {
     return cachedBuf;
   }
 
-  const commaIdx = meta.logoDataUrl.indexOf(',');
-  if (commaIdx === -1) return null;
+  let rawBuf = null;
+  if (meta.logoDataUrl && meta.logoDataUrl.startsWith('data:image/')) {
+    const commaIdx = meta.logoDataUrl.indexOf(',');
+    if (commaIdx !== -1) {
+      rawBuf = Buffer.from(meta.logoDataUrl.slice(commaIdx + 1), 'base64');
+    }
+  } else if (meta.logoFilePath && fs.existsSync(meta.logoFilePath)) {
+    rawBuf = fs.readFileSync(meta.logoFilePath);
+  }
+
+  if (!rawBuf || rawBuf.length === 0) return null;
 
   try {
-    const rawBuf = Buffer.from(meta.logoDataUrl.slice(commaIdx + 1), 'base64');
     const logo = await Jimp.fromBuffer(rawBuf);
 
     const size = variant === '180' ? 180 : variant === '192' ? 192 : 512;
@@ -305,7 +386,7 @@ export async function renderSchoolPngIcon(schoolId, variant) {
 
 export function buildSchoolManifestJson(meta, role, lop) {
   const hasSchool = Boolean(meta.schoolId && meta.schoolId !== 'default');
-  const hasCustomLogo = Boolean(meta.logoDataUrl && meta.logoDataUrl.startsWith('data:image/'));
+  const hasCustomLogo = hasUsableSchoolLogo(meta);
   const roleLabel = getRoleShortLabel(role);
   const contextSuffix = roleLabel
     ? lop
@@ -387,7 +468,7 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop) {
   const hasSchool = Boolean(meta.schoolId && meta.schoolId !== 'default');
   if (!hasSchool) return html;
 
-  const hasCustomLogo = Boolean(meta.logoDataUrl && meta.logoDataUrl.startsWith('data:image/'));
+  const hasCustomLogo = hasUsableSchoolLogo(meta);
   const roleLabel = getRoleShortLabel(role);
   const contextSuffix = roleLabel
     ? lop
@@ -456,6 +537,7 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop) {
   const injectedHeadSnippet = [
     `<link rel="icon" type="image/png" sizes="192x192" href="${escapeHtmlAttr(favIconHref)}" />`,
     `<link rel="apple-touch-icon" sizes="180x180" href="${escapeHtmlAttr(appleIconHref)}" />`,
+    `<link rel="apple-touch-icon" href="${escapeHtmlAttr(appleIconHref)}" />`,
     `<link rel="manifest" href="${escapeHtmlAttr(manifestHref)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
     `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`,

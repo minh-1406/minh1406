@@ -16,7 +16,9 @@ import {
 import {
   getLopList,
   getRoster,
-  getClassConfig,
+  getEffectiveClassConfig,
+  normalizeStudentIdInput,
+  findExactStudentInRoster,
   getDayData,
   setDayData,
   sGet,
@@ -55,6 +57,7 @@ import {
   syncAtomicAttendanceUpdate,
   syncSaveSingleStudentRecord,
   syncStudentClassData,
+  syncSchoolSecuritySettings,
   syncStudentSelfCheckins,
   syncGetDayData,
   syncAppendClassLog,
@@ -98,6 +101,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     msg: 'Sẵn sàng. Ứng dụng sẽ xin quyền truy cập vị trí khi bạn bấm điểm danh.',
   });
   const [isCheckingIn, setIsCheckingIn] = useState<boolean>(false);
+  const [isSyncingClassData, setIsSyncingClassData] = useState<boolean>(false);
   const [deviceChangePrompt, setDeviceChangePrompt] = useState<{
     lop: string;
     studentId: string;
@@ -182,7 +186,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     lateEndTime?: string;
     lateMinutes?: number;
   } => {
-    const cfg = lop ? getClassConfig(lop) : null;
+    const cfg = lop ? getEffectiveClassConfig(lop) : null;
     const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
     if (!cfg || (effectiveMode === 'main' && cfg.lat === 0)) {
       return {
@@ -269,7 +273,8 @@ export const StudentView: React.FC<StudentViewProps> = ({
   };
 
   const rosterForMonitor = selectedLop ? getRoster(selectedLop) : [];
-  const currentStudentRecord = rosterForMonitor.find(s => s.id.toLowerCase() === studentId.trim().toLowerCase());
+  const currentStudentRecord = findExactStudentInRoster(rosterForMonitor, studentId);
+  const resolvedStudentId = currentStudentRecord?.id || normalizeStudentIdInput(studentId);
   const isCurrentStudentMonitor = Boolean(currentStudentRecord?.isMonitor);
 
   const handleMonitorPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -328,7 +333,18 @@ export const StudentView: React.FC<StudentViewProps> = ({
   };
 
   const handleSubmitMonitorAttendance = async () => {
-    if (!selectedLop || !studentId) return;
+    if (!selectedLop || !resolvedStudentId) return;
+
+    // Nếu điện thoại chưa kịp đồng bộ cấu hình lớp, thử tải trực tiếp từ máy chủ trước khi từ chối
+    let cfg = getEffectiveClassConfig(selectedLop);
+    if (!cfg || (!cfg.enableExtraShift && cfg.lat === 0)) {
+      setMonitorStatus({ type: 'wait', msg: 'Đang đồng bộ cấu hình điểm danh mới nhất từ giáo viên...' });
+      await Promise.all([
+        syncStudentClassData(selectedLop, true),
+        syncSchoolSecuritySettings(true),
+      ]);
+      cfg = getEffectiveClassConfig(selectedLop);
+    }
 
     // Kiểm tra khung giờ & trạng thái khóa sổ ngay trước khi thao tác
     const preWinCheck = checkMonitorAttendanceWindow(selectedLop);
@@ -346,7 +362,6 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    const cfg = getClassConfig(selectedLop);
     const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
     const isExtraMode = effectiveMode === 'extra';
     if (!cfg || (!isExtraMode && cfg.lat === 0)) {
@@ -604,7 +619,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
   // Tự động chọn ca Trái buổi / Học thêm nếu ca chính khóa đã kết thúc và hôm nay lớp có lịch học trái buổi
   useEffect(() => {
     if (!selectedLop) return;
-    const cfg = getClassConfig(selectedLop);
+    const cfg = getEffectiveClassConfig(selectedLop);
     if (!cfg || !cfg.enableExtraShift) {
       setStudentSessionMode('main');
       setExcuseSessionMode('main');
@@ -644,17 +659,19 @@ export const StudentView: React.FC<StudentViewProps> = ({
     };
   }, [selectedLop, lockedLop, studentId, studentSessionMode]);
 
-  // Update window info & auto-match student name
-  const updateInfoAndMatchStudent = () => {
+  // Update window info & auto-match student name strictly
+  const updateInfoAndMatchStudent = (syncingOverride?: boolean) => {
+    const syncing = syncingOverride ?? isSyncingClassData;
     if (!selectedLop) {
       setWindowInfo(
         'Chọn lớp và mã số học sinh ở trên để xem khung giờ điểm danh.'
       );
+      setStudentName('');
       setExcuseHistory([]);
       return;
     }
 
-    const cfg = getClassConfig(selectedLop);
+    const cfg = getEffectiveClassConfig(selectedLop);
     const startCfg = getSchoolAttendanceStart();
     const startNotice =
       startCfg.enabled && startCfg.startDate
@@ -663,7 +680,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
     if (!cfg) {
       setWindowInfo(
-        'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.' + startNotice
+        syncing
+          ? `Đang tải cấu hình điểm danh mới nhất của lớp ${selectedLop} từ giáo viên...`
+          : 'Lớp này chưa được giáo viên cấu hình vị trí & khung giờ điểm danh.' + startNotice
       );
     } else {
       const effectiveMode: 'main' | 'extra' = cfg.enableExtraShift ? studentSessionMode : 'main';
@@ -691,7 +710,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
         );
       } else if (cfg.lat === 0) {
         setWindowInfo(
-          `Khung giờ điểm danh${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
+          syncing
+            ? `Đang đồng bộ vị trí GPS phòng học của lớp ${selectedLop} từ giáo viên...`
+            : `Khung giờ điểm danh${modeTitle}: ${sessionWin.startTime} – ${sessionWin.endTime}. Giáo viên chủ nhiệm chưa thiết lập vị trí GPS phòng học nên chưa thể tự điểm danh GPS.${startNotice}`
         );
       } else {
         setWindowInfo(
@@ -700,22 +721,28 @@ export const StudentView: React.FC<StudentViewProps> = ({
       }
     }
 
-    if (studentId.trim()) {
+    const cleanInputId = normalizeStudentIdInput(studentId);
+    if (cleanInputId) {
       const roster = getRoster(selectedLop);
-      const match = roster.find(
-        (s) => s.id.toLowerCase() === studentId.trim().toLowerCase()
-      );
+      const match = findExactStudentInRoster(roster, cleanInputId);
       if (match) {
         setStudentName(match.name);
+        loadExcuseHistory(match.id);
+      } else {
+        // Quan trọng: Xóa ngay họ tên cũ nếu mã số không khớp chính xác (tránh nhảy nhầm hoặc giữ tên bạn khác)
+        if (roster.length > 0) {
+          setStudentName('');
+        }
+        loadExcuseHistory(cleanInputId);
       }
-      loadExcuseHistory();
     } else {
+      setStudentName('');
       setExcuseHistory([]);
     }
   };
 
-  const loadExcuseHistory = () => {
-    const cleanId = studentId.trim();
+  const loadExcuseHistory = (overrideId?: string) => {
+    const cleanId = normalizeStudentIdInput(overrideId ?? resolvedStudentId);
     if (!selectedLop || !cleanId) {
       setExcuseHistory([]);
       return;
@@ -760,16 +787,27 @@ export const StudentView: React.FC<StudentViewProps> = ({
     updateInfoAndMatchStudent();
     setDeviceChangePrompt(null);
     setDeviceChangeReason('');
-  }, [selectedLop, studentId, studentSessionMode]);
+  }, [selectedLop, studentId, studentSessionMode, isSyncingClassData]);
 
   useEffect(() => {
     if (!selectedLop) return;
-    syncStudentClassData(selectedLop);
+    // Khi đổi lớp, xóa ngay họ tên cũ để tránh mang tên học sinh lớp trước sang lớp mới
+    setStudentName('');
+    let cancelled = false;
+    setIsSyncingClassData(true);
+    syncStudentClassData(selectedLop).finally(() => {
+      if (!cancelled) {
+        setIsSyncingClassData(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedLop]);
 
   useEffect(() => {
-    const cleanId = studentId.trim();
-    if (!selectedLop || !cleanId) {
+    const cleanId = resolvedStudentId;
+    if (!selectedLop || !cleanId || (rosterForMonitor.length > 0 && !currentStudentRecord)) {
       setLiveDeviceCheck(null);
       setShowDeviceChangeForm(false);
       return;
@@ -779,7 +817,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     const timer = setTimeout(async () => {
       syncStudentSelfCheckins(selectedLop, cleanId);
       if (isCurrentStudentMonitor) {
-        const cfg = getClassConfig(selectedLop);
+        const cfg = getEffectiveClassConfig(selectedLop);
         const today = localDateKey();
         syncGetDayData(selectedLop, today);
         if (cfg?.enableExtraShift) {
@@ -797,7 +835,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         setLiveDeviceCheck(res);
         if (res.status === 'student_bound_other_device') {
           const roster = getRoster(selectedLop);
-          const match = roster.find((s) => s.id.toLowerCase() === cleanId.toLowerCase());
+          const match = findExactStudentInRoster(roster, cleanId);
           const resolvedName = match?.name || studentName.trim() || cleanId;
           setDeviceChangePrompt((prev) =>
             prev &&
@@ -826,16 +864,25 @@ export const StudentView: React.FC<StudentViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [selectedLop, studentId, isCurrentStudentMonitor]);
+  }, [selectedLop, resolvedStudentId, isCurrentStudentMonitor, rosterForMonitor.length, Boolean(currentStudentRecord)]);
 
   const handleRequestDeviceChange = async () => {
-    const cleanId = studentId.trim();
+    const roster = selectedLop ? getRoster(selectedLop) : [];
+    const matched = findExactStudentInRoster(roster, studentId);
+    const cleanId = matched?.id || normalizeStudentIdInput(studentId);
     if (!selectedLop || !cleanId || isSendingDeviceChange) return;
+    if (roster.length > 0 && !matched) {
+      setCheckinStatus({
+        type: 'err',
+        msg: `Mã số "${normalizeStudentIdInput(studentId)}" không có trong danh sách lớp ${selectedLop}. Vui lòng kiểm tra lại đúng mã số của bạn.`,
+      });
+      return;
+    }
     const fp = getDeviceFingerprint();
     const targetPrompt = deviceChangePrompt || {
       lop: selectedLop,
       studentId: cleanId,
-      studentName: studentName.trim() || cleanId,
+      studentName: matched?.name || studentName.trim() || cleanId,
       fingerprint: fp,
       previousFingerprint:
         liveDeviceCheck?.status === 'student_bound_other_device'
@@ -881,10 +928,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     // Handle Check-in
   const handleCheckin = async () => {
     setDeviceChangePrompt(null);
-    const cleanId = studentId.trim();
-    const cleanName = studentName.trim();
+    const rawInputId = normalizeStudentIdInput(studentId);
 
-    if (!selectedLop || !cleanId) {
+    if (!selectedLop || !rawInputId) {
       setCheckinStatus({
         type: 'err',
         msg: 'Vui lòng chọn lớp và nhập mã số học sinh.',
@@ -892,13 +938,54 @@ export const StudentView: React.FC<StudentViewProps> = ({
       return;
     }
 
-    const cfg = getClassConfig(selectedLop);
+    // Nếu điện thoại chưa kịp đồng bộ cấu hình lớp hoặc danh sách HS, tự động tải trực tiếp từ máy chủ trước khi báo lỗi
+    let cfg = getEffectiveClassConfig(selectedLop);
+    let roster = getRoster(selectedLop);
+    const needsLiveConfigFetch =
+      !cfg || (!cfg.enableExtraShift && cfg.lat === 0) || roster.length === 0;
+    if (needsLiveConfigFetch) {
+      setIsCheckingIn(true);
+      setCheckinStatus({
+        type: 'wait',
+        msg: `Đang tải cấu hình & danh sách mới nhất của lớp ${selectedLop} từ giáo viên...`,
+      });
+      try {
+        await Promise.all([
+          syncStudentClassData(selectedLop, true),
+          syncSchoolSecuritySettings(true),
+        ]);
+      } finally {
+        setIsCheckingIn(false);
+      }
+      cfg = getEffectiveClassConfig(selectedLop);
+      roster = getRoster(selectedLop);
+    }
+
+    const matchedStudent = findExactStudentInRoster(roster, rawInputId);
+    if (roster.length > 0 && !matchedStudent) {
+      setStudentName('');
+      setCheckinStatus({
+        type: 'err',
+        msg: `Mã số học sinh "${rawInputId}" không có trong danh sách lớp ${selectedLop}. Vui lòng kiểm tra lại đúng lớp và mã số (MSHS) của bạn!`,
+      });
+      return;
+    }
+
+    const cleanId = matchedStudent?.id || rawInputId;
+    const cleanName = matchedStudent?.name || studentName.trim();
+    if (matchedStudent && studentName !== matchedStudent.name) {
+      setStudentName(matchedStudent.name);
+    }
+
     const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
     const isExtraMode = effectiveMode === 'extra';
     if (!cfg || (!isExtraMode && cfg.lat === 0)) {
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       setCheckinStatus({
         type: 'err',
-        msg: 'Lớp này chưa được giáo viên cấu hình điểm danh.',
+        msg: isOffline
+          ? 'Điện thoại đang mất kết nối mạng nên chưa tải được cấu hình lớp. Hãy bật 4G/Wi-Fi rồi bấm Điểm danh lại.'
+          : `Chưa nhận được cấu hình GPS của lớp ${selectedLop} trên máy chủ. Nếu giáo viên vừa lưu, hãy đợi vài giây rồi bấm lại (hoặc nhờ GVCN bấm "Lưu cấu hình lớp" lại khi mạng ổn định).`,
       });
       return;
     }
@@ -1247,17 +1334,33 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   // Handle Sending Excuse
   const handleSendExcuse = async () => {
-    const cleanId = studentId.trim();
-    const cleanName = studentName.trim();
+    const rawInputId = normalizeStudentIdInput(studentId);
     const cleanReason = excuseReason.trim();
 
-    if (!selectedLop || !cleanId || !excuseDate || !cleanReason) {
+    if (!selectedLop || !rawInputId || !excuseDate || !cleanReason) {
       setExcuseStatus({
         type: 'err',
         msg: 'Vui lòng điền đủ thông tin: Lớp, Mã số học sinh, Ngày nghỉ và Lý do.',
       });
       return;
     }
+
+    let roster = getRoster(selectedLop);
+    if (roster.length === 0) {
+      await syncStudentClassData(selectedLop, true);
+      roster = getRoster(selectedLop);
+    }
+    const matchedStudent = findExactStudentInRoster(roster, rawInputId);
+    if (roster.length > 0 && !matchedStudent) {
+      setStudentName('');
+      setExcuseStatus({
+        type: 'err',
+        msg: `Mã số học sinh "${rawInputId}" không có trong danh sách lớp ${selectedLop}. Vui lòng kiểm tra lại đúng lớp và mã số (MSHS) của bạn!`,
+      });
+      return;
+    }
+    const cleanId = matchedStudent?.id || rawInputId;
+    const cleanName = matchedStudent?.name || studentName.trim();
 
     if (excuseDebtType === 'has_paper' && !excusePhotoFile) {
       setExcuseStatus({
@@ -1270,7 +1373,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
     // Check if excuse date is before school start, in the past, or if today's attendance window has passed
     const today = localDateKey();
     const nowTime = localTimeKey();
-    const cfg = getClassConfig(selectedLop);
+    const cfg = getEffectiveClassConfig(selectedLop);
     const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
     const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
     const targetExcuseDateKey = buildSessionDateKey(excuseDate, effectiveExcuseMode);
@@ -1413,11 +1516,11 @@ export const StudentView: React.FC<StudentViewProps> = ({
   };
 
   const handleConfirmSupplementPhoto = async () => {
-    if (!supplementModalDate || !selectedLop || !studentId.trim() || !supplementFile) {
+    if (!supplementModalDate || !selectedLop || !resolvedStudentId || !supplementFile) {
       alert('Vui lòng chọn ảnh đơn minh chứng để tải lên!');
       return;
     }
-    const cleanId = studentId.trim();
+    const cleanId = resolvedStudentId;
     setIsSubmittingSupplement(true);
 
     try {
@@ -1478,9 +1581,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
   // Handle student directly supplementing debt photo
   const handleStudentSupplementDebtPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !selectedLop || !studentId.trim()) return;
-    const cleanId = studentId.trim();
-    const cfg = getClassConfig(selectedLop);
+    if (!file || !selectedLop || !resolvedStudentId) return;
+    const cleanId = resolvedStudentId;
+    const cfg = getEffectiveClassConfig(selectedLop);
     const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
     const activeTodayKey = buildSessionDateKey(localDateKey(), effectiveMode);
 
@@ -1594,12 +1697,43 @@ export const StudentView: React.FC<StudentViewProps> = ({
             </label>
             <input
               id="studentIdInput"
+              name="student_mshs_code"
               type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="Vd: 1001"
               value={studentId}
-              onChange={(e) => setStudentId(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setStudentId(val);
+                if (rosterForMonitor.length > 0) {
+                  const exactMatch = findExactStudentInRoster(rosterForMonitor, val);
+                  setStudentName(exactMatch ? exactMatch.name : '');
+                } else if (!normalizeStudentIdInput(val)) {
+                  setStudentName('');
+                }
+              }}
               className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] font-medium focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
             />
+            {selectedLop && normalizeStudentIdInput(studentId) && rosterForMonitor.length > 0 && (
+              currentStudentRecord ? (
+                <p className="mt-1 text-[11px] font-semibold text-[#245346] flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#3E7C6B] shrink-0" />
+                  <span>
+                    Khớp đúng danh sách lớp {selectedLop}: <b>{currentStudentRecord.id} — {currentStudentRecord.name}</b>
+                  </span>
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] font-semibold text-[#B3492F] flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Không tìm thấy mã số &quot;{normalizeStudentIdInput(studentId)}&quot; trong danh sách lớp {selectedLop}. Vui lòng kiểm tra lại đúng lớp và mã số của bạn.
+                  </span>
+                </p>
+              )
+            )}
           </div>
 
           <div>
@@ -1611,17 +1745,30 @@ export const StudentView: React.FC<StudentViewProps> = ({
             </label>
             <input
               id="studentNameInput"
+              name="student_full_name_locked"
               type="text"
-              placeholder="Họ và tên (sẽ tự điền khi nhập MSHS đúng)"
-              value={studentName}
-              onChange={(e) => setStudentName(e.target.value)}
-              className="w-full bg-white border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] font-medium focus:outline-none focus:ring-2 focus:ring-[#3E7C6B]"
+              autoComplete="off"
+              readOnly={rosterForMonitor.length > 0}
+              placeholder={
+                rosterForMonitor.length > 0
+                  ? 'Tự động điền chính xác theo danh sách lớp khi nhập đúng MSHS'
+                  : 'Họ và tên (sẽ tự điền khi nhập MSHS đúng)'
+              }
+              value={rosterForMonitor.length > 0 ? (currentStudentRecord?.name || '') : studentName}
+              onChange={(e) => {
+                if (rosterForMonitor.length === 0) {
+                  setStudentName(e.target.value);
+                }
+              }}
+              className={`w-full border-[1.5px] border-[#D7DCCB] rounded-lg px-3 py-2 text-sm text-[#1B241F] font-medium focus:outline-none focus:ring-2 focus:ring-[#3E7C6B] ${
+                rosterForMonitor.length > 0 ? 'bg-[#F3F5EE] cursor-default' : 'bg-white'
+              }`}
             />
           </div>
         </div>
 
         {/* Trạng thái khóa thiết bị 1 máy – 1 học sinh & nút Xin đổi thiết bị điểm danh mọi lúc */}
-        {selectedLop && studentId.trim() && (
+        {selectedLop && resolvedStudentId && (rosterForMonitor.length === 0 || Boolean(currentStudentRecord)) && (
           <div className="mt-4 pt-3.5 border-t border-[#D7DCCB]">
             {isCheckingDevice ? (
               <div className="text-xs text-[#5B6A61] flex items-center gap-1.5">
@@ -1714,7 +1861,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                 <div className="flex items-center gap-2">
                   <Lock className="w-4 h-4 text-[#3E7C6B] shrink-0" />
                   <span>
-                    <b>Chưa khóa thiết bị:</b> Lần bấm điểm danh hợp lệ đầu tiên sẽ tự động khóa cố định máy này (<b>{getDeviceLabel()}</b>) với mã học sinh <b>{studentId.trim()}</b>.
+                    <b>Chưa khóa thiết bị:</b> Lần bấm điểm danh hợp lệ đầu tiên sẽ tự động khóa cố định máy này (<b>{getDeviceLabel()}</b>) với mã học sinh <b>{resolvedStudentId}</b>.
                   </span>
                 </div>
                 <button
@@ -1763,7 +1910,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
         {/* Bộ chọn buổi học (Chính khóa vs Trái buổi / Học thêm) nếu lớp có bật điểm danh trái buổi */}
         {(() => {
-          const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+          const cfg = selectedLop ? getEffectiveClassConfig(selectedLop) : null;
           if (!cfg?.enableExtraShift) return null;
           const todayK = localDateKey();
           const hasExtraScheduledToday = isExtraShiftScheduledForDate(cfg, todayK);
@@ -1831,12 +1978,12 @@ export const StudentView: React.FC<StudentViewProps> = ({
         {/* Kiểm tra các trạng thái đặc biệt: Khóa Vắng KP gian lận / Đã có đơn phép / BCS điểm danh hộ / Nợ đơn */}
         {(() => {
           const todayK = localDateKey();
-          const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+          const cfg = selectedLop ? getEffectiveClassConfig(selectedLop) : null;
           const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
           const activeTodayKey = buildSessionDateKey(todayK, effectiveMode);
           const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
-          const todayD = selectedLop && studentId.trim() ? getDayData(selectedLop, activeTodayKey) : null;
-          const todayR = todayD && studentId.trim() ? todayD.records[studentId.trim()] : null;
+          const todayD = selectedLop && resolvedStudentId ? getDayData(selectedLop, activeTodayKey) : null;
+          const todayR = todayD && resolvedStudentId ? todayD.records[resolvedStudentId] : null;
 
           // TH0: KỶ LUẬT KHÓA CỨNG VẮNG KHÔNG PHÉP DO DÙNG CHUNG THIẾT BỊ ĐIỂM DANH HỘ
           if (todayR?.isLockedAbsent) {
@@ -2088,7 +2235,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       </div>
 
       {/* Cảnh báo nợ đơn (nếu học sinh có đơn nợ chưa bổ sung ảnh) */}
-      {selectedLop && studentId.trim() && (() => {
+      {selectedLop && resolvedStudentId && (() => {
         const owingList = excuseHistory.filter((h) => h.excuseDebtType === 'owing_paper' && !h.excusePhoto);
         if (owingList.length === 0) return null;
         return (
@@ -2153,9 +2300,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
         {selectedLop && (
           <div className="mb-4 space-y-1.5">
-            {getClassConfig(selectedLop)?.excuseDeadline && (
+            {getEffectiveClassConfig(selectedLop)?.excuseDeadline && (
               <div className="text-[11px] bg-[#E1EEE8] text-[#245346] px-3 py-1.5 rounded-lg border border-[#3E7C6B]/20 font-medium">
-                ⏰ <span className="font-bold">Duyệt trong ngày:</span> Trước {getClassConfig(selectedLop)?.excuseDeadline || '17:00'}.
+                ⏰ <span className="font-bold">Duyệt trong ngày:</span> Trước {getEffectiveClassConfig(selectedLop)?.excuseDeadline || '17:00'}.
               </div>
             )}
             <div className="text-[11px] bg-[#F7F6F0] text-[#5B6A61] px-3 py-1.5 rounded-lg border border-[#D7DCCB] font-medium">
@@ -2167,7 +2314,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
         <div className="space-y-3.5">
           {/* Nếu lớp có bật điểm danh Trái buổi, cho phép chọn buổi xin nghỉ */}
           {(() => {
-            const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            const cfg = selectedLop ? getEffectiveClassConfig(selectedLop) : null;
             if (!cfg?.enableExtraShift) return null;
             return (
               <div>
@@ -2272,7 +2419,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
           {(() => {
             const todayK = localDateKey();
             const nowK = localTimeKey();
-            const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            const cfg = selectedLop ? getEffectiveClassConfig(selectedLop) : null;
             const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
             const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
             const startCfg = getSchoolAttendanceStart();
@@ -2398,7 +2545,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
           {(() => {
             const todayK = localDateKey();
             const nowK = localTimeKey();
-            const cfg = selectedLop ? getClassConfig(selectedLop) : null;
+            const cfg = selectedLop ? getEffectiveClassConfig(selectedLop) : null;
             const effectiveExcuseMode: 'main' | 'extra' = cfg?.enableExtraShift ? excuseSessionMode : 'main';
             const excuseWin = getEffectiveSessionConfig(cfg, effectiveExcuseMode);
             const startCfg = getSchoolAttendanceStart();
@@ -2457,10 +2604,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
       </div>
 
       {/* Ban Can Su Proxy Attendance Card (1 Ảnh = 1 Bạn) */}
-      {isCurrentStudentMonitor && selectedLop && studentId.trim() && (() => {
+      {isCurrentStudentMonitor && selectedLop && resolvedStudentId && (() => {
         const monitorWindow = checkMonitorAttendanceWindow(selectedLop, liveNowTime);
         const isMonitorLocked = !monitorWindow.allowed;
-        const cfg = getClassConfig(selectedLop);
+        const cfg = getEffectiveClassConfig(selectedLop);
         const effectiveMode: 'main' | 'extra' = cfg?.enableExtraShift ? studentSessionMode : 'main';
         const sessionWin = getEffectiveSessionConfig(cfg, effectiveMode);
 
@@ -2692,7 +2839,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
       })()}
 
       {/* Card 4: Lịch sử & Kết quả duyệt đơn */}
-      {selectedLop && studentId.trim() && (
+      {selectedLop && resolvedStudentId && (
         <div className="bg-[#FBFAF5] border-[1.5px] border-[#D7DCCB] rounded-2xl p-5 sm:p-6 shadow-xs">
           <h2 className="text-base font-bold text-[#1B241F] mb-4 flex items-center gap-2">
             <History className="w-4 h-4 text-[#3E7C6B]" />

@@ -71,7 +71,7 @@ export default defineConfig(() => {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'school-pages-cache-v2',
+                cacheName: 'school-pages-cache-v3',
                 networkTimeoutSeconds: 6,
                 expiration: {
                   maxEntries: 25,

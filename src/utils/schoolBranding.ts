@@ -172,6 +172,7 @@ export async function applySchoolBrandingToDocument(params: {
     Boolean(serverBranding?.hasCustomLogo) &&
     (!hasCustomLogo ||
       trimmedLogo === serverBranding?.logoUrl ||
+      trimmedLogo === '/pdl-logo.png' ||
       (Boolean(incomingLogoHash) && incomingLogoHash === serverBranding?.logoHash));
 
   const versionTag = ssrLogoStillValid
