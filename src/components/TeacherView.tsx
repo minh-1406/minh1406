@@ -100,6 +100,7 @@ import {
   syncDeleteSpecialRule,
   syncGetClassDeviceBindings,
   syncUnbindStudentDevice,
+  syncTeacherClassContext,
 } from '../utils/firestoreSync';
 
 import { ReportsModal } from './ReportsModal';
@@ -413,6 +414,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   };
 
   useEffect(() => {
+    if (!selectedLop) return;
+    void syncTeacherClassContext(selectedLop).then(() => {
+      loadClassData();
+      setDeviceBindings(getClassDeviceBindings(selectedLop));
+    });
+  }, [selectedLop]);
+
+  useEffect(() => {
     loadClassData();
     if (selectedLop && selectedDate) {
       const unsub = subscribeDayData(selectedLop, selectedDate, (updatedDay) => {
@@ -423,9 +432,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         setDeviceBindings(getClassDeviceBindings(selectedLop));
       };
       window.addEventListener('app_storage_updated', handleStorageUpdate);
+      window.addEventListener('storage', handleStorageUpdate);
       return () => {
         unsub();
         window.removeEventListener('app_storage_updated', handleStorageUpdate);
+        window.removeEventListener('storage', handleStorageUpdate);
       };
     }
   }, [selectedLop, selectedDate]);

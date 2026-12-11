@@ -31,10 +31,14 @@ import {
   getSchoolName,
   getSchoolAttendanceStart,
   getBghReportPreset,
-  setBghReportPreset,
   getWeekRange,
   localDateKey,
 } from '../utils/storage';
+import {
+  syncSaveBghReportPreset,
+  syncFromFirestore,
+  syncTeacherClassContext,
+} from '../utils/firestoreSync';
 import {
   ReportMode,
   ReportShiftFilter,
@@ -159,6 +163,18 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         setEndTime(preset.endTime || '17:30');
         setStatusFilter(preset.statusFilter || 'all');
       }
+
+      // Pull fresh authoritative data from Cloud Firestore when opening ReportsModal
+      // so every computer & browser computes and exports the exact same numbers
+      const refreshFromCloud = async () => {
+        if (isAdmin) {
+          await syncFromFirestore(true);
+        } else if (initialLop && initialLop !== 'ALL') {
+          await syncTeacherClassContext(initialLop, true);
+        }
+        setClassList(getLopList());
+      };
+      void refreshFromCloud();
     }
   }, [isOpen, initialLop, isAdmin]);
 
@@ -191,8 +207,8 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     });
   };
 
-  const handleSavePreset = () => {
-    setBghReportPreset({
+  const handleSavePreset = async () => {
+    const saved = await syncSaveBghReportPreset({
       reportMode,
       startDate: customStartDate,
       endDate: customEndDate,
@@ -204,8 +220,10 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
       statusFilter,
     });
     setBannerFeedback({
-      type: 'success',
-      msg: 'Đã lưu cấu hình thời gian & bộ lọc xuất báo cáo mặc định cho Ban Giám Hiệu!',
+      type: saved ? 'success' : 'error',
+      msg: saved
+        ? 'Đã lưu & đồng bộ cấu hình thời gian xuất báo cáo mặc định cho Ban Giám Hiệu trên toàn bộ máy tính!'
+        : 'Đã lưu tạm trên máy này nhưng chưa đồng bộ được lên máy chủ. Vui lòng kiểm tra mạng và bấm lưu lại.',
     });
   };
 
@@ -249,11 +267,14 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     refreshReportData();
 
     const handleStorageUpdate = () => {
+      setClassList(getLopList());
       refreshReportData();
     };
     window.addEventListener('app_storage_updated', handleStorageUpdate);
+    window.addEventListener('storage', handleStorageUpdate);
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
+      window.removeEventListener('storage', handleStorageUpdate);
     };
   }, [isOpen, currentLop, reportMode, targetValue, activeFilter]);
 

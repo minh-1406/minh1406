@@ -149,9 +149,11 @@ export default function App() {
       setCurrentSchoolId((prev) => (prev !== latestId ? latestId : prev));
     };
     window.addEventListener('app_storage_updated', checkSchoolChange);
+    window.addEventListener('storage', checkSchoolChange);
     window.addEventListener('popstate', checkSchoolChange);
     return () => {
       window.removeEventListener('app_storage_updated', checkSchoolChange);
+      window.removeEventListener('storage', checkSchoolChange);
       window.removeEventListener('popstate', checkSchoolChange);
     };
   }, []);

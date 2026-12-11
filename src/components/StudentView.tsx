@@ -654,8 +654,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
     };
 
     window.addEventListener('app_storage_updated', handleStorageUpdate);
+    window.addEventListener('storage', handleStorageUpdate);
     return () => {
       window.removeEventListener('app_storage_updated', handleStorageUpdate);
+      window.removeEventListener('storage', handleStorageUpdate);
     };
   }, [selectedLop, lockedLop, studentId, studentSessionMode]);
 
@@ -1466,9 +1468,20 @@ export const StudentView: React.FC<StudentViewProps> = ({
           ? `Học sinh gửi đơn diện Nợ đơn (Hạn BGH: ${supplementDeadline})`
           : `Học sinh gửi đơn kèm ảnh minh chứng`,
       };
-      freshDay.records[cleanId] = excuseRecord;
-      setDayData(selectedLop, targetExcuseDateKey, freshDay);
-      await syncSaveSingleStudentRecord(selectedLop, targetExcuseDateKey, cleanId, excuseRecord);
+      const synced = await syncSaveSingleStudentRecord(
+        selectedLop,
+        targetExcuseDateKey,
+        cleanId,
+        excuseRecord
+      );
+      if (!synced) {
+        setExcuseStatus({
+          type: 'err',
+          msg: 'Không thể gửi đơn lên máy chủ (mạng yếu hoặc mất kết nối). Vui lòng kiểm tra Wi-Fi/4G và bấm gửi lại để giáo viên nhận được đơn!',
+        });
+        setIsSendingExcuse(false);
+        return;
+      }
 
       setExcuseStatus({
         type: 'ok',
@@ -1542,19 +1555,34 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
       if (rec) {
-        rec.excusePhoto = compressedDataUrl;
-        rec.excusePhotoCaptureTime = captureTime;
-        rec.excuseDebtType = 'has_paper';
-        rec.lastUpdatedByTeacherAt = Date.now();
-        rec.lastUpdatedAction = `Học sinh đã bổ sung ảnh đơn nợ cho ngày ${fmtDateVN(supplementModalDate)} (Chụp: ${captureTime})`;
+        const nextRec = {
+          ...rec,
+          excusePhoto: compressedDataUrl,
+          excusePhotoCaptureTime: captureTime,
+          excuseDebtType: 'has_paper' as const,
+          lastUpdatedByTeacherAt: Date.now(),
+          lastUpdatedAction: `Học sinh đã bổ sung ảnh đơn nợ cho ngày ${fmtDateVN(supplementModalDate)} (Chụp: ${captureTime})`,
+        };
 
-        setDayData(selectedLop, supplementModalDate, freshDay);
-        await syncSaveSingleStudentRecord(selectedLop, supplementModalDate, cleanId, rec);
+        const synced = await syncSaveSingleStudentRecord(
+          selectedLop,
+          supplementModalDate,
+          cleanId,
+          nextRec
+        );
+        if (!synced) {
+          setExcuseStatus({
+            type: 'err',
+            msg: 'Không thể đồng bộ ảnh đơn bổ sung lên máy chủ (mạng yếu hoặc mất kết nối). Vui lòng thử lại!',
+          });
+          setIsSubmittingSupplement(false);
+          return;
+        }
         syncAppendClassLog(selectedLop, {
           actorRole: 'student',
-          actorName: rec.name,
+          actorName: nextRec.name,
           actorId: cleanId,
-          actionTitle: `Bổ sung ảnh đơn nợ: ${rec.name} (${fmtDateVN(supplementModalDate)})`,
+          actionTitle: `Bổ sung ảnh đơn nợ: ${nextRec.name} (${fmtDateVN(supplementModalDate)})`,
           details: `Học sinh đã tải ảnh chụp đơn lên hệ thống hoàn tất nợ đơn (Giờ chụp EXIF 24h: ${captureTime})`,
           photo: compressedDataUrl,
           photoCaptureTime: captureTime,
@@ -1613,20 +1641,29 @@ export const StudentView: React.FC<StudentViewProps> = ({
         return;
       }
 
-      rec.excusePhoto = compressedDataUrl;
-      rec.excusePhotoCaptureTime = captureTime;
-      rec.excuseDebtType = 'has_paper';
-      rec.status = 'excused_approved';
-      rec.lastUpdatedByTeacherAt = Date.now();
-      rec.lastUpdatedAction = 'Học sinh đã tự tải ảnh bổ sung đơn xin nghỉ (Hoàn tất nợ đơn)';
+      const nextRec = {
+        ...rec,
+        excusePhoto: compressedDataUrl,
+        excusePhotoCaptureTime: captureTime,
+        excuseDebtType: 'has_paper' as const,
+        status: 'excused_approved' as AttendanceStatus,
+        lastUpdatedByTeacherAt: Date.now(),
+        lastUpdatedAction: 'Học sinh đã tự tải ảnh bổ sung đơn xin nghỉ (Hoàn tất nợ đơn)',
+      };
 
-      setDayData(selectedLop, activeTodayKey, freshDay);
-      await syncSaveSingleStudentRecord(selectedLop, activeTodayKey, cleanId, rec);
+      const synced = await syncSaveSingleStudentRecord(selectedLop, activeTodayKey, cleanId, nextRec);
+      if (!synced) {
+        setCheckinStatus({
+          type: 'err',
+          msg: 'Không thể đồng bộ ảnh đơn bổ sung lên máy chủ (mạng yếu hoặc mất kết nối). Vui lòng kiểm tra mạng và thử lại!',
+        });
+        return;
+      }
       syncAppendClassLog(selectedLop, {
         actorRole: 'student',
-        actorName: rec.name,
+        actorName: nextRec.name,
         actorId: cleanId,
-        actionTitle: `Bổ sung ảnh đơn xin nghỉ: Đã có đơn (${rec.name})`,
+        actionTitle: `Bổ sung ảnh đơn xin nghỉ: Đã có đơn (${nextRec.name})`,
         details: `Học sinh đã tải ảnh chụp đơn lên hệ thống hoàn thành nợ đơn (Giờ chụp EXIF: ${captureTime})`,
       });
 

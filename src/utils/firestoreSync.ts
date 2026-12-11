@@ -39,13 +39,23 @@ import {
   ROSTER_LIST_KEY,
   MASTER_PIN_KEY,
   DEFAULT_MASTER_PIN,
+  UNION_PIN_KEY,
   MAX_LATE_DAYS_KEY,
   DEFAULT_MAX_LATE_DAYS,
   SCHOOL_DISPLAY_NAME_KEY,
   SCHOOL_LOGO_KEY,
+  BGH_REPORT_PRESET_KEY,
+  BghReportPreset,
+  setBghReportPreset,
   sSet,
   sGet,
+  sRemove,
   lopSlug,
+  compareViNumeric,
+  resolveCanonicalLop,
+  reconcileSchoolClassesInLocalStorage,
+  reconcileClassDaysInLocalStorage,
+  reconcileSchoolDaysInLocalStorage,
   getSchoolId,
   getClassLogs,
   setClassLogs,
@@ -287,9 +297,7 @@ function mergeDayWithCheckins(baseDay: DayData, checkins: ShardedCheckinDoc[]): 
 async function updateClassIndexDoc(classNames: string[]): Promise<void> {
   try {
     const cols = getSchoolCollections();
-    const sorted = Array.from(new Set(classNames.filter(Boolean))).sort((a, b) =>
-      a.localeCompare(b, undefined, { numeric: true })
-    );
+    const sorted = Array.from(new Set(classNames.filter(Boolean))).sort(compareViNumeric);
     await setDoc(cols.classIndexRef, { classNames: sorted }, { merge: true });
     invalidateSyncCache(`classIndex:${getSchoolId()}`);
   } catch (e) {
@@ -311,7 +319,10 @@ export async function syncSchoolSecuritySettings(force = false): Promise<void> {
         if (secDoc.exists()) {
           const secData = secDoc.data();
           if (secData?.masterPin) {
-            sSet(MASTER_PIN_KEY, secData.masterPin);
+            sSet(MASTER_PIN_KEY, String(secData.masterPin).trim());
+          }
+          if (secData?.unionPin) {
+            sSet(UNION_PIN_KEY, String(secData.unionPin).trim());
           }
           if (secData?.schoolDisplayName) {
             sSet(SCHOOL_DISPLAY_NAME_KEY, secData.schoolDisplayName);
@@ -333,6 +344,9 @@ export async function syncSchoolSecuritySettings(force = false): Promise<void> {
           }
           if (secData?.defaultGps !== undefined) {
             setSchoolDefaultGps(normalizeSchoolDefaultGps(secData.defaultGps as SchoolDefaultGps));
+          }
+          if (secData?.bghReportPreset) {
+            setBghReportPreset(secData.bghReportPreset as BghReportPreset);
           }
         } else {
           await setDoc(
@@ -368,10 +382,9 @@ export async function syncClassIndexList(force = false): Promise<string[]> {
         const idxSnap = await getDoc(cols.classIndexRef);
         if (idxSnap.exists() && Array.isArray(idxSnap.data()?.classNames)) {
           const list = (idxSnap.data().classNames as string[]).filter(Boolean);
-          list.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-          if (list.length > 0) {
-            sSet(ROSTER_LIST_KEY, list);
-          }
+          list.sort(compareViNumeric);
+          sSet(ROSTER_LIST_KEY, list);
+          reconcileSchoolClassesInLocalStorage(list);
           return list;
         }
 
@@ -384,9 +397,10 @@ export async function syncClassIndexList(force = false): Promise<string[]> {
             lopList.push(data.lop);
           }
         });
-        lopList.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        lopList.sort(compareViNumeric);
+        sSet(ROSTER_LIST_KEY, lopList);
+        reconcileSchoolClassesInLocalStorage(lopList);
         if (lopList.length > 0) {
-          sSet(ROSTER_LIST_KEY, lopList);
           await setDoc(cols.classIndexRef, { classNames: lopList }, { merge: true });
         }
         return lopList;
@@ -536,10 +550,11 @@ export async function syncFetchClassPin(lop: string, force = false): Promise<Cla
  * and never caches an unconfigured/missing class config in the dedup map.
  */
 export async function syncStudentClassData(lop: string, force = false): Promise<void> {
-  const clean = (lop || '').trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return;
   const schoolId = getSchoolId();
   const slug = lopSlug(clean);
+  const rawSlug = lopSlug((lop || '').trim());
   const today = localDateKey();
   const cacheKey = `studentClass:${schoolId}:${slug}:${today}`;
 
@@ -550,8 +565,11 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
       try {
         const cols = getSchoolCollections(schoolId);
 
-        // Build candidate class slugs (exact, uppercase, and known classIndex case-insensitive match)
+        // Build candidate class slugs (canonical, raw, uppercase, and known classIndex case-insensitive match)
         const candidateSlugs: string[] = [slug];
+        if (rawSlug && !candidateSlugs.includes(rawSlug)) {
+          candidateSlugs.push(rawSlug);
+        }
         const upperSlug = lopSlug(clean.toUpperCase());
         if (upperSlug && !candidateSlugs.includes(upperSlug)) {
           candidateSlugs.push(upperSlug);
@@ -600,55 +618,51 @@ export async function syncStudentClassData(lop: string, force = false): Promise<
         if (rosterDoc.exists() && rosterDoc.data().students) {
           const students = rosterDoc.data().students;
           sSet('roster:' + resolvedSlug, students);
-          if (resolvedSlug !== slug) {
-            sSet('roster:' + slug, students);
-          }
+          if (resolvedSlug !== slug) sSet('roster:' + slug, students);
+          if (rawSlug && rawSlug !== resolvedSlug && rawSlug !== slug) sSet('roster:' + rawSlug, students);
         }
         if (configDoc.exists() && configDoc.data().config) {
           const cfg = configDoc.data().config as ClassConfig;
           sSet('classConfig:' + resolvedSlug, cfg);
-          if (resolvedSlug !== slug) {
-            sSet('classConfig:' + slug, cfg);
-          }
+          if (resolvedSlug !== slug) sSet('classConfig:' + slug, cfg);
+          if (rawSlug && rawSlug !== resolvedSlug && rawSlug !== slug) sSet('classConfig:' + rawSlug, cfg);
           if (cfg && (cfg.lat !== 0 || cfg.enableExtraShift)) {
             hasValidConfig = true;
           }
         }
+
+        // Authoritative cloud replace for today's main session (never resurrect deleted local ghosts!)
         if (dayDoc.exists()) {
           const data = dayDoc.data();
-          const existingLocal = sGet<DayData | null>(`day:${slug}:${today}`, null);
           const dayData: DayData = {
             status: data.status || 'open',
             closedAt: data.closedAt || undefined,
-            records: {
-              ...(existingLocal?.records || {}),
-              ...(data.records || {}),
-            },
+            records: data.records || {},
             deletedAt: data.deletedAt || undefined,
-            dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
+            dailyReportSignoff: data.dailyReportSignoff || undefined,
           };
           sSet(`day:${resolvedSlug}:${today}`, dayData);
-          if (resolvedSlug !== slug) {
-            sSet(`day:${slug}:${today}`, dayData);
-          }
+          if (resolvedSlug !== slug) sSet(`day:${slug}:${today}`, dayData);
+        } else {
+          sRemove(`day:${resolvedSlug}:${today}`);
+          if (resolvedSlug !== slug) sRemove(`day:${slug}:${today}`);
         }
+
+        // Authoritative cloud replace for today's extra session
         if (extraDayDoc.exists()) {
           const data = extraDayDoc.data();
-          const existingLocal = sGet<DayData | null>(`day:${slug}:${today}_extra`, null);
           const extraDayData: DayData = {
             status: data.status || 'open',
             closedAt: data.closedAt || undefined,
-            records: {
-              ...(existingLocal?.records || {}),
-              ...(data.records || {}),
-            },
+            records: data.records || {},
             deletedAt: data.deletedAt || undefined,
-            dailyReportSignoff: data.dailyReportSignoff || existingLocal?.dailyReportSignoff || undefined,
+            dailyReportSignoff: data.dailyReportSignoff || undefined,
           };
           sSet(`day:${resolvedSlug}:${today}_extra`, extraDayData);
-          if (resolvedSlug !== slug) {
-            sSet(`day:${slug}:${today}_extra`, extraDayData);
-          }
+          if (resolvedSlug !== slug) sSet(`day:${slug}:${today}_extra`, extraDayData);
+        } else {
+          sRemove(`day:${resolvedSlug}:${today}_extra`);
+          if (resolvedSlug !== slug) sRemove(`day:${slug}:${today}_extra`);
         }
       } catch (e) {
         logFirestoreIssue('Error syncing student class data', e);
@@ -685,9 +699,10 @@ export async function syncStudentBootstrap(preferredLop?: string): Promise<void>
 
 /**
  * Fetch ONLY a specific student's sharded check-in/excuse docs (for their status & excuse history)
+ * Also reconciles with the class day docs so GVCN approvals/edits & deletions reflect identically on every phone.
  */
 export async function syncStudentSelfCheckins(lop: string, studentId: string): Promise<void> {
-  const cleanLop = (lop || '').trim();
+  const cleanLop = resolveCanonicalLop(lop);
   const cleanId = (studentId || '').trim();
   if (!cleanLop || !cleanId) return;
   if (Date.now() < quotaCooldownUntil) return;
@@ -701,39 +716,74 @@ export async function syncStudentSelfCheckins(lop: string, studentId: string): P
       where('studentId', '==', cleanId)
     );
     const snap = await getDocs(q);
+    const items: ShardedCheckinDoc[] = [];
     snap.forEach((d) => {
       const item = d.data() as ShardedCheckinDoc;
-      if (!item || !item.date || !item.record) return;
+      if (item && item.date && item.record) {
+        items.push(item);
+      }
+    });
+
+    // Fetch corresponding day summary docs (capped to recent 15 unique dates for quota safety)
+    // so GVCN excuse approvals/rejections/manual edits on daysCol appear on any brand-new phone!
+    const uniqueDates = Array.from(new Set(items.map((i) => i.date)))
+      .sort((a, b) => b.localeCompare(a))
+      .slice(0, 15);
+    const dayDocMap = new Map<string, DayData>();
+    if (uniqueDates.length > 0) {
+      const daySnaps = await Promise.all(
+        uniqueDates.map((dt) => getDoc(doc(cols.daysCol, `${slug}_${dt}`)).catch(() => null))
+      );
+      daySnaps.forEach((ds, idx) => {
+        if (ds && ds.exists()) {
+          const data = ds.data();
+          dayDocMap.set(uniqueDates[idx], {
+            status: data.status || 'open',
+            closedAt: data.closedAt || undefined,
+            records: data.records || {},
+            deletedAt: data.deletedAt || undefined,
+            dailyReportSignoff: data.dailyReportSignoff || undefined,
+          });
+        }
+      });
+    }
+
+    for (const item of items) {
       const key = `day:${slug}:${item.date}`;
-      const localDay = sGet<DayData>(key, { status: 'open', records: {} });
-      const merged = mergeDayWithCheckins(localDay, [item]);
+      const remoteDay = dayDocMap.get(item.date);
+      const baseDay: DayData =
+        remoteDay || sGet<DayData>(key, { status: 'open', records: {} });
+      const merged = mergeDayWithCheckins(baseDay, [item]);
       if (checkAndApplyDebtExpiration(cleanLop, item.date, merged)) {
         // Save expired state back for this student
-        syncSaveSingleStudentRecord(cleanLop, item.date, cleanId, merged.records[cleanId]);
+        void syncSaveSingleStudentRecord(cleanLop, item.date, cleanId, merged.records[cleanId]);
       } else {
         sSet(key, merged);
       }
-    });
+    }
   } catch (e) {
     logFirestoreIssue('Error syncing student self checkins', e);
   }
 }
 
 /**
- * Sync data scoped strictly to 1 class for TeacherView (roster, config, pin, logs, specialRules, pendingDevices, and that class's days)
+ * Sync data scoped strictly to 1 class for TeacherView (roster, config, pin, logs, specialRules, pendingDevices, deviceBindings, and that class's days)
  */
 export async function syncTeacherClassContext(lop: string, force = false): Promise<void> {
-  const clean = (lop || '').trim();
-  if (!clean) return;
+  const rawClean = (lop || '').trim();
+  if (!rawClean) return;
   const schoolId = getSchoolId();
+
+  // Sync class index first so canonical casing is always resolved before querying
+  await syncSchoolSecuritySettings(force);
+  await syncClassIndexList(force);
+  const clean = resolveCanonicalLop(rawClean);
   const slug = lopSlug(clean);
 
   return runDeduplicatedSync<void>(
     `teacherClass:${schoolId}:${slug}`,
     async () => {
       try {
-        await syncSchoolSecuritySettings();
-        await syncClassIndexList();
         const cols = getSchoolCollections(schoolId);
 
         const [classDoc, rosterDoc, configDoc, pinDoc, daysSnap, checkinsSnap] = await Promise.all([
@@ -747,6 +797,8 @@ export async function syncTeacherClassContext(lop: string, force = false): Promi
 
         if (classDoc.exists() && Array.isArray(classDoc.data()?.logs)) {
           setClassLogs(clean, classDoc.data().logs);
+        } else {
+          setClassLogs(clean, []);
         }
         if (rosterDoc.exists() && rosterDoc.data().students) {
           sSet('roster:' + slug, rosterDoc.data().students);
@@ -771,11 +823,13 @@ export async function syncTeacherClassContext(lop: string, force = false): Promi
           }
         });
 
+        const validDates = new Set<string>();
         const seenDates = new Set<string>();
         daysSnap.forEach((d) => {
           const data = d.data();
           if (data && data.date) {
             seenDates.add(data.date);
+            validDates.add(data.date);
             const baseDay: DayData = {
               status: data.status || 'open',
               closedAt: data.closedAt || undefined,
@@ -785,7 +839,7 @@ export async function syncTeacherClassContext(lop: string, force = false): Promi
             };
             const merged = mergeDayWithCheckins(baseDay, checkinsByDate[data.date] || []);
             if (checkAndApplyDebtExpiration(clean, data.date, merged)) {
-              syncSaveDayData(clean, data.date, merged);
+              void syncSaveDayData(clean, data.date, merged);
             } else {
               sSet(`day:${slug}:${data.date}`, merged);
             }
@@ -795,16 +849,24 @@ export async function syncTeacherClassContext(lop: string, force = false): Promi
         // Also hydrate dates that exist ONLY in sharded checkinsCol
         Object.entries(checkinsByDate).forEach(([dateStr, items]) => {
           if (!seenDates.has(dateStr)) {
+            validDates.add(dateStr);
             const merged = mergeDayWithCheckins({ status: 'open', records: {} }, items);
             if (checkAndApplyDebtExpiration(clean, dateStr, merged)) {
-              syncSaveDayData(clean, dateStr, merged);
+              void syncSaveDayData(clean, dateStr, merged);
             } else {
               sSet(`day:${slug}:${dateStr}`, merged);
             }
           }
         });
 
-        await Promise.all([syncGetSpecialRules(), syncGetPendingDevices()]);
+        // Purge any stale local day keys that were deleted/cleared on another computer
+        reconcileClassDaysInLocalStorage(clean, validDates);
+
+        await Promise.all([
+          syncGetSpecialRules(),
+          syncGetPendingDevices(),
+          syncGetClassDeviceBindings(clean),
+        ]);
       } catch (e) {
         logFirestoreIssue('Error syncing teacher class context', e);
       }
@@ -920,9 +982,11 @@ export async function syncVerifyStudentDevice(params: {
   studentId: string;
   fingerprint: string;
 }): Promise<DeviceVerifyResult> {
-  const { lop, studentId, fingerprint } = params;
+  const lop = resolveCanonicalLop(params.lop);
+  const { studentId, fingerprint } = params;
   const cleanId = studentId.trim();
   const cleanIdLower = cleanId.toLowerCase();
+  const lopLower = lop.trim().toLowerCase();
   const studentDocId = safeStudentDeviceDocId(lop, cleanId);
   const deviceDocId = safeDeviceOwnerDocId(fingerprint);
   const localBindingKey = `studentDeviceBinding:${studentDocId}`;
@@ -935,7 +999,8 @@ export async function syncVerifyStudentDevice(params: {
     // Chiều 2: Máy này đang thuộc về học sinh KHÁC
     if (
       deviceOwner &&
-      (deviceOwner.lop !== lop || deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
+      (deviceOwner.lop.trim().toLowerCase() !== lopLower ||
+        deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
     ) {
       return {
         ok: false,
@@ -983,7 +1048,8 @@ export async function syncVerifyStudentDevice(params: {
     // Xác minh pointer deviceOwner không bị cũ nếu chủ cũ đã được GVCN gỡ/đổi máy
     if (
       deviceOwner &&
-      (deviceOwner.lop !== lop || deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
+      (deviceOwner.lop.trim().toLowerCase() !== lopLower ||
+        deviceOwner.studentId.trim().toLowerCase() !== cleanIdLower)
     ) {
       try {
         const ownerStudentDocId = safeStudentDeviceDocId(deviceOwner.lop, deviceOwner.studentId);
@@ -1001,9 +1067,12 @@ export async function syncVerifyStudentDevice(params: {
       }
     }
 
-    // Cập nhật cache local
+    // Cập nhật / dọn cache local khớp 100% với Cloud (kể cả khi GVCN vừa gỡ khóa trên máy khác)
     if (studentBinding) sSet(localBindingKey, studentBinding);
+    else sRemove(localBindingKey);
+
     if (deviceOwner) sSet(localOwnerKey, deviceOwner);
+    else sRemove(localOwnerKey);
 
     return evaluatePair(studentBinding, deviceOwner);
   } catch (e) {
@@ -1024,7 +1093,8 @@ export async function syncCommitStudentDeviceBinding(params: {
   fingerprint: string;
   deviceLabel?: string;
 }): Promise<void> {
-  const { lop, studentId, studentName, fingerprint, deviceLabel } = params;
+  const lop = resolveCanonicalLop(params.lop);
+  const { studentId, studentName, fingerprint, deviceLabel } = params;
   const cleanId = studentId.trim();
   const now = Date.now();
   const studentDocId = safeStudentDeviceDocId(lop, cleanId);
@@ -1075,13 +1145,14 @@ export async function syncCommitStudentDeviceBinding(params: {
 export async function syncGetClassDeviceBindings(
   lop: string
 ): Promise<Record<string, StudentDeviceBinding>> {
-  if (!lop) return {};
+  const canonicalLop = resolveCanonicalLop(lop);
+  if (!canonicalLop) return {};
   if (Date.now() < quotaCooldownUntil) {
-    return getClassDeviceBindings(lop);
+    return getClassDeviceBindings(canonicalLop);
   }
   try {
     const cols = getSchoolCollections();
-    const q = query(cols.studentDevicesCol, where('lop', '==', lop));
+    const q = query(cols.studentDevicesCol, where('lop', '==', canonicalLop));
     const snap = await getDocs(q);
     const map: Record<string, StudentDeviceBinding> = {};
     snap.forEach((d) => {
@@ -1090,11 +1161,11 @@ export async function syncGetClassDeviceBindings(
         map[data.studentId.trim().toLowerCase()] = data;
       }
     });
-    setClassDeviceBindings(lop, map);
+    setClassDeviceBindings(canonicalLop, map);
     return map;
   } catch (e) {
     logFirestoreIssue('Error fetching class device bindings', e);
-    return getClassDeviceBindings(lop);
+    return getClassDeviceBindings(canonicalLop);
   }
 }
 
@@ -1340,22 +1411,27 @@ export async function syncFromFirestore(force = false): Promise<void> {
           }
           if (data && Array.isArray(data.logs)) {
             sSet('classLogs:' + d.id, data.logs);
+          } else {
+            sSet('classLogs:' + d.id, []);
           }
         });
 
+        lopList.sort(compareViNumeric);
+        sSet(ROSTER_LIST_KEY, lopList);
+        reconcileSchoolClassesInLocalStorage(lopList);
         if (lopList.length > 0) {
-          lopList.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-          sSet(ROSTER_LIST_KEY, lopList);
           await setDoc(cols.classIndexRef, { classNames: lopList }, { merge: true });
         }
 
-        // 3. Fetch rosters, configs & PINs in parallel batches
-        const [rostersSnap, configsSnap, pinsSnap, daysSnap, todayCheckinsSnap] = await Promise.all([
+        // 3. Fetch rosters, configs, PINs, ALL days, AND ALL sharded checkins in parallel
+        // (Merging ALL checkins guarantees Admin/Union/ReportsModal compute 100% identical
+        //  results to TeacherView across every computer, including _extra sessions & past days!)
+        const [rostersSnap, configsSnap, pinsSnap, daysSnap, allCheckinsSnap] = await Promise.all([
           getDocs(cols.rostersCol),
           getDocs(cols.configsCol),
           getDocs(cols.pinsCol),
           getDocs(cols.daysCol),
-          getDocs(query(cols.checkinsCol, where('date', '==', localDateKey()))),
+          getDocs(cols.checkinsCol),
         ]);
 
         rostersSnap.forEach((d) => {
@@ -1372,22 +1448,33 @@ export async function syncFromFirestore(force = false): Promise<void> {
           }
         });
 
-        const todayStr = localDateKey();
-        const todayCheckinsBySlug: Record<string, ShardedCheckinDoc[]> = {};
-        todayCheckinsSnap.forEach((d) => {
+        // Group ALL sharded checkins by canonical slug + date
+        const checkinsByDayKey: Record<string, { lop: string; slug: string; date: string; items: ShardedCheckinDoc[] }> = {};
+        allCheckinsSnap.forEach((d) => {
           const item = d.data() as ShardedCheckinDoc;
-          if (item && item.lop) {
-            const sl = lopSlug(item.lop);
-            if (!todayCheckinsBySlug[sl]) todayCheckinsBySlug[sl] = [];
-            todayCheckinsBySlug[sl].push(item);
+          if (item && item.lop && item.date) {
+            const canonical = resolveCanonicalLop(item.lop);
+            const sl = lopSlug(canonical);
+            const dayKey = `day:${sl}:${item.date}`;
+            if (!checkinsByDayKey[dayKey]) {
+              checkinsByDayKey[dayKey] = { lop: canonical, slug: sl, date: item.date, items: [] };
+            }
+            checkinsByDayKey[dayKey].items.push(item);
           }
         });
 
-        const seenTodaySlugs = new Set<string>();
+        const validDayKeys = new Set<string>();
+        const seenDayKeys = new Set<string>();
+
         daysSnap.forEach((d) => {
           const data = d.data();
           if (data && data.lop && data.date) {
-            const slug = lopSlug(data.lop);
+            const canonical = resolveCanonicalLop(data.lop);
+            const slug = lopSlug(canonical);
+            const dayKey = `day:${slug}:${data.date}`;
+            seenDayKeys.add(dayKey);
+            validDayKeys.add(dayKey);
+
             let dayData: DayData = {
               status: data.status || 'open',
               closedAt: data.closedAt || undefined,
@@ -1395,24 +1482,35 @@ export async function syncFromFirestore(force = false): Promise<void> {
               deletedAt: data.deletedAt || undefined,
               dailyReportSignoff: data.dailyReportSignoff || undefined,
             };
-            if (data.date === todayStr) {
-              seenTodaySlugs.add(slug);
-              dayData = mergeDayWithCheckins(dayData, todayCheckinsBySlug[slug] || []);
+            const matchingCheckins = checkinsByDayKey[dayKey]?.items || [];
+            if (matchingCheckins.length > 0) {
+              dayData = mergeDayWithCheckins(dayData, matchingCheckins);
             }
-            if (checkAndApplyDebtExpiration(data.lop, data.date, dayData)) {
-              syncSaveDayData(data.lop, data.date, dayData);
+            if (checkAndApplyDebtExpiration(canonical, data.date, dayData)) {
+              void syncSaveDayData(canonical, data.date, dayData);
             } else {
-              sSet(`day:${slug}:${data.date}`, dayData);
+              sSet(dayKey, dayData);
             }
           }
         });
 
-        Object.entries(todayCheckinsBySlug).forEach(([slug, items]) => {
-          if (!seenTodaySlugs.has(slug) && items.length > 0) {
-            const dayData = mergeDayWithCheckins({ status: 'open', records: {} }, items);
-            sSet(`day:${slug}:${todayStr}`, dayData);
+        // Hydrate any class-date that exists ONLY in sharded checkinsCol
+        Object.entries(checkinsByDayKey).forEach(([dayKey, entry]) => {
+          if (!seenDayKeys.has(dayKey) && entry.items.length > 0) {
+            validDayKeys.add(dayKey);
+            const dayData = mergeDayWithCheckins({ status: 'open', records: {} }, entry.items);
+            if (checkAndApplyDebtExpiration(entry.lop, entry.date, dayData)) {
+              void syncSaveDayData(entry.lop, entry.date, dayData);
+            } else {
+              sSet(dayKey, dayData);
+            }
           }
         });
+
+        // Purge any deleted/cleared days from localStorage so all PCs match Firestore 100%
+        reconcileSchoolDaysInLocalStorage(validDayKeys);
+
+        await Promise.all([syncGetSpecialRules(), syncGetPendingDevices()]);
       } catch (e) {
         logFirestoreIssue('Error syncing from Firestore', e);
       }
@@ -1423,31 +1521,46 @@ export async function syncFromFirestore(force = false): Promise<void> {
 }
 
 /**
- * Save roster to Firestore & localStorage
+ * Save roster to Firestore & localStorage (with 1 automatic retry & boolean confirmation)
  */
-export async function syncSaveRoster(lop: string, students: Student[]): Promise<void> {
-  const clean = lop.trim();
-  if (!clean) return;
+export async function syncSaveRoster(lop: string, students: Student[]): Promise<boolean> {
+  const clean = resolveCanonicalLop(lop);
+  if (!clean) return false;
   const slug = lopSlug(clean);
   sSet('roster:' + slug, students);
 
   const list = sGet<string[]>(ROSTER_LIST_KEY, []);
-  if (!list.includes(clean)) {
+  if (!list.some((l) => l.toLowerCase() === clean.toLowerCase())) {
     list.push(clean);
-    list.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    list.sort(compareViNumeric);
     sSet(ROSTER_LIST_KEY, list);
   }
 
-  try {
-    const cols = getSchoolCollections();
+  const tryWrite = async () => {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
     await Promise.all([
       setDoc(doc(cols.classesCol, slug), { lop: clean }, { merge: true }),
-      setDoc(doc(cols.rostersCol, slug), { students }),
+      setDoc(doc(cols.rostersCol, slug), { students, updatedAt: Date.now() }),
       updateClassIndexDoc(list),
     ]);
-    invalidateSyncCache(`studentClass:${getSchoolId()}:${slug}`);
-  } catch (e) {
-    logFirestoreIssue('Error saving roster to Firestore', e);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+  };
+
+  try {
+    await tryWrite();
+    return true;
+  } catch (firstErr) {
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      await tryWrite();
+      return true;
+    } catch (e) {
+      logFirestoreIssue('Error saving roster to Firestore', e || firstErr);
+      return false;
+    }
   }
 }
 
@@ -1455,18 +1568,21 @@ export async function syncSaveRoster(lop: string, students: Student[]): Promise<
  * Save class config to Firestore & localStorage (with 1 automatic retry & boolean confirmation)
  */
 export async function syncSaveClassConfig(lop: string, cfg: ClassConfig): Promise<boolean> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return false;
   const slug = lopSlug(clean);
   sSet('classConfig:' + slug, cfg);
 
   const tryWrite = async () => {
-    const cols = getSchoolCollections();
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
     await Promise.all([
       setDoc(doc(cols.configsCol, slug), { config: cfg, lop: clean, updatedAt: Date.now() }, { merge: true }),
       setDoc(doc(cols.classesCol, slug), { lop: clean }, { merge: true }),
     ]);
-    invalidateSyncCache(`studentClass:${getSchoolId()}:${slug}`);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
   };
 
   try {
@@ -1493,7 +1609,7 @@ export async function syncSavePeriodReportConfirmation(
   targetValue: string,
   signoff: MonthlyReportSignoff | null
 ): Promise<void> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean || !targetValue) return;
   const slug = lopSlug(clean);
   const updatedMap = setPeriodReportConfirmation(clean, mode, targetValue, signoff);
@@ -1508,11 +1624,12 @@ export async function syncSavePeriodReportConfirmation(
 
 /**
  * Save day data (Teacher/Admin edits, close day, delete records) to Firestore & localStorage.
- * Automatically tracks removed students in `deletedAt` and removes stale sharded check-in docs.
+ * Automatically tracks removed students in `deletedAt`, removes stale sharded check-in docs,
+ * and retries once on transient network errors.
  */
-export async function syncSaveDayData(lop: string, date: string, day: DayData): Promise<void> {
-  const clean = lop.trim();
-  if (!clean || !date) return;
+export async function syncSaveDayData(lop: string, date: string, day: DayData): Promise<boolean> {
+  const clean = resolveCanonicalLop(lop);
+  if (!clean || !date) return false;
   const slug = lopSlug(clean);
   const key = `day:${slug}:${date}`;
 
@@ -1540,8 +1657,9 @@ export async function syncSaveDayData(lop: string, date: string, day: DayData): 
 
   sSet(key, normalizedDay);
 
-  try {
-    const cols = getSchoolCollections();
+  const tryWrite = async () => {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
     const docId = `${slug}_${date}`;
     await setDoc(doc(cols.daysCol, docId), {
       lop: clean,
@@ -1560,24 +1678,39 @@ export async function syncSaveDayData(lop: string, date: string, day: DayData): 
         )
       );
     }
-  } catch (e) {
-    logFirestoreIssue('Error saving day data to Firestore', e);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+  };
+
+  try {
+    await tryWrite();
+    return true;
+  } catch (firstErr) {
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      await tryWrite();
+      return true;
+    } catch (e) {
+      logFirestoreIssue('Error saving day data to Firestore', e || firstErr);
+      return false;
+    }
   }
 }
 
 /**
  * Save a single student's record (excuse, supplement photo, fraud lock) to its own sharded doc
- * + best-effort merge into the class day doc so 1,700 students never overwrite each other.
+ * AND await merge into the class day doc so every device/browser/PC observes the exact same state.
  */
 export async function syncSaveSingleStudentRecord(
   lop: string,
   date: string,
   studentId: string,
   record: AttendanceRecord
-): Promise<void> {
-  const cleanLop = lop.trim();
+): Promise<boolean> {
+  const cleanLop = resolveCanonicalLop(lop);
   const cleanId = studentId.trim();
-  if (!cleanLop || !date || !cleanId) return;
+  if (!cleanLop || !date || !cleanId) return false;
 
   const slug = lopSlug(cleanLop);
   const key = `day:${slug}:${date}`;
@@ -1591,10 +1724,10 @@ export async function syncSaveSingleStudentRecord(
       [cleanId]: record,
     },
   };
-  sSet(key, updatedLocal);
 
-  try {
-    const cols = getSchoolCollections();
+  const tryWrite = async () => {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
     const checkinDocRef = doc(cols.checkinsCol, safeCheckinDocId(slug, date, cleanId));
     await setDoc(checkinDocRef, {
       lop: cleanLop,
@@ -1604,9 +1737,9 @@ export async function syncSaveSingleStudentRecord(
       updatedAt,
     });
 
-    // Best-effort merge into class summary doc
+    // Await merge into class summary doc so all other phones/PCs immediately see the same record
     const dayDocRef = doc(cols.daysCol, `${slug}_${date}`);
-    setDoc(
+    await setDoc(
       dayDocRef,
       {
         lop: cleanLop,
@@ -1615,9 +1748,29 @@ export async function syncSaveSingleStudentRecord(
         records: { [cleanId]: record },
       },
       { merge: true }
-    ).catch(() => {});
-  } catch (e) {
-    logFirestoreIssue('Error saving sharded student record to Firestore', e);
+    ).catch((mergeErr) => {
+      // Sharded checkinsCol is already committed; TeacherView/AdminView will still merge it
+      logFirestoreIssue('Secondary day summary merge warning', mergeErr);
+    });
+
+    sSet(key, updatedLocal);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+  };
+
+  try {
+    await tryWrite();
+    return true;
+  } catch (firstErr) {
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      await tryWrite();
+      return true;
+    } catch (e) {
+      logFirestoreIssue('Error saving sharded student record to Firestore', e || firstErr);
+      return false;
+    }
   }
 }
 
@@ -1650,7 +1803,7 @@ export async function syncAtomicAttendanceUpdate(params: {
   mode: 'student_gps' | 'monitor_proxy';
   record: AttendanceRecord;
 }): Promise<AtomicAttendanceResult> {
-  const cleanLop = params.lop.trim();
+  const cleanLop = resolveCanonicalLop(params.lop);
   const cleanId = params.studentId.trim();
   if (!cleanLop || !params.date || !cleanId) {
     return { ok: false, reasonCode: 'error', message: 'Thiếu thông tin lớp, ngày hoặc mã số học sinh.' };
@@ -1736,8 +1889,9 @@ export async function syncAtomicAttendanceUpdate(params: {
     }
   };
 
-  try {
-    const cols = getSchoolCollections();
+  const executeCloudAtomic = async (): Promise<AtomicAttendanceResult> => {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
     const dayDocRef = doc(cols.daysCol, docId);
     const checkinDocRef = doc(cols.checkinsCol, checkinId);
     const configDocRef = doc(cols.configsCol, slug);
@@ -1857,12 +2011,21 @@ export async function syncAtomicAttendanceUpdate(params: {
         updatedAt: Date.now(),
       });
 
-      const localDay = sGet<DayData>(key, { status: dayStatus, records: {} });
+      const baseRemoteDay: DayData = daySnap.exists()
+        ? {
+            status: dayStatus,
+            closedAt: daySnap.data()?.closedAt || undefined,
+            records: daySnap.data()?.records || {},
+            deletedAt: daySnap.data()?.deletedAt || undefined,
+            dailyReportSignoff: daySnap.data()?.dailyReportSignoff || undefined,
+          }
+        : { status: dayStatus, records: {} };
+
       const updatedDay: DayData = {
-        ...localDay,
+        ...baseRemoteDay,
         status: dayStatus,
         records: {
-          ...localDay.records,
+          ...baseRemoteDay.records,
           [cleanId]: finalRecord,
         },
       };
@@ -1875,10 +2038,9 @@ export async function syncAtomicAttendanceUpdate(params: {
     });
 
     if (txResult.ok && txResult.dayData) {
-      sSet(key, txResult.dayData);
-      // Best-effort non-blocking merge into class day doc so Teacher/Admin summary updates immediately
+      // Await merge into class day doc so Teacher/Admin/Student all immediately see the exact same record
       const writtenRec = txResult.dayData.records[cleanId];
-      setDoc(
+      await setDoc(
         dayDocRef,
         {
           lop: cleanLop,
@@ -1887,66 +2049,36 @@ export async function syncAtomicAttendanceUpdate(params: {
           records: { [cleanId]: writtenRec },
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((mergeErr) => {
+        logFirestoreIssue('Secondary day summary merge warning after atomic checkin', mergeErr);
+      });
+      sSet(key, txResult.dayData);
+      invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+      invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+      invalidateSyncCache(`allSchool:${schoolId}`);
     }
 
     return txResult;
-  } catch (e) {
-    logFirestoreIssue('Error in syncAtomicAttendanceUpdate, falling back to local', e);
-    const localStart = getSchoolAttendanceStart();
-    if (isBeforeSchoolAttendanceStart(params.date, localTimeKey(), localStart)) {
+  };
+
+  try {
+    return await executeCloudAtomic();
+  } catch (firstErr) {
+    // One automatic retry for transient mobile network blips
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      return await executeCloudAtomic();
+    } catch (e) {
+      logFirestoreIssue('Cloud sync failed in syncAtomicAttendanceUpdate', e || firstErr);
+      // NEVER falsely report success locally when cloud commit failed — otherwise Student phone
+      // shows Present while GVCN & BGH computers show Absent!
       return {
         ok: false,
-        reasonCode: 'not_started',
-        message: `Chưa đến ngày giờ bắt đầu tính điểm danh toàn trường (từ ${localStart.startTime} ngày ${fmtDateVN(localStart.startDate)} theo quy định BGH).`,
+        reasonCode: 'error',
+        message:
+          'Không thể đồng bộ điểm danh lên máy chủ (mạng yếu hoặc mất kết nối). Vui lòng kiểm tra Wi-Fi / 4G và bấm điểm danh lại để kết quả được lưu đồng nhất trên toàn hệ thống!',
       };
     }
-    const localCfg = getClassConfig(cleanLop);
-    const localSessionMode = isExtraSessionDateKey(params.date) ? 'extra' : 'main';
-    if (localCfg) {
-      const sessionWin = getEffectiveSessionConfig(localCfg, localSessionMode);
-      const nowTime = localTimeKey();
-      if (sessionWin.startTime && sessionWin.endTime) {
-        if (nowTime < sessionWin.startTime) {
-          return {
-            ok: false,
-            reasonCode: 'not_started',
-            message: `Chưa đến giờ điểm danh (bắt đầu lúc ${sessionWin.startTime}).`,
-          };
-        }
-        if (nowTime > sessionWin.lateEndTime) {
-          const lateDetail =
-            sessionWin.lateMinutes > 0
-              ? `đi muộn +${sessionWin.lateMinutes} phút đến ${sessionWin.lateEndTime}`
-              : 'không áp dụng khung đi muộn';
-          return {
-            ok: false,
-            reasonCode: 'expired',
-            message: `Đã hết giờ điểm danh hôm nay (kết thúc lúc ${sessionWin.endTime}, ${lateDetail}). Không thể điểm danh được nữa!`,
-          };
-        }
-      }
-    }
-    const localDay = sGet<DayData>(key, { status: 'open', records: {} });
-    const conflict = evaluateConflict(localDay.status, localDay.records[cleanId]);
-    if (conflict) return conflict;
-
-    const existing = localDay.records[cleanId];
-    const supersededProxy = Boolean(params.mode === 'student_gps' && existing?.status === 'proxy_pending');
-    const finalRecord: AttendanceRecord = { ...params.record };
-    if (supersededProxy) {
-      finalRecord.lastUpdatedAction =
-        'Học sinh tự điểm danh GPS thành công (ưu tiên thay thế lượt BCS điểm danh hộ gửi cùng lúc)';
-    }
-    const updatedDay: DayData = {
-      ...localDay,
-      records: {
-        ...localDay.records,
-        [cleanId]: finalRecord,
-      },
-    };
-    sSet(key, updatedDay);
-    return { ok: true, dayData: updatedDay, supersededProxy };
   }
 }
 
@@ -1954,7 +2086,7 @@ export async function syncAtomicAttendanceUpdate(params: {
  * Fetch day data for a class and date from Firestore (merging sharded checkins + day summary)
  */
 export async function syncGetDayData(lop: string, date: string): Promise<DayData> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   const slug = lopSlug(clean);
   const key = `day:${slug}:${date}`;
 
@@ -1986,6 +2118,10 @@ export async function syncGetDayData(lop: string, date: string): Promise<DayData
           sSet(key, mergedDay);
         }
         return mergedDay;
+      } else {
+        // Cloud has neither day doc nor sharded checkins -> clear any stale local ghost
+        sRemove(key);
+        return { status: 'open', records: {} };
       }
     } catch (e) {
       logFirestoreIssue('Error fetching day data from Firestore', e);
@@ -1994,16 +2130,14 @@ export async function syncGetDayData(lop: string, date: string): Promise<DayData
 
   const existing = sGet<DayData | null>(key, null);
   if (existing) return existing;
-  const newDay: DayData = { status: 'open', records: {} };
-  sSet(key, newDay);
-  return newDay;
+  return { status: 'open', records: {} };
 }
 
 /**
  * Save class PIN
  */
 export async function syncSaveClassPin(lop: string, pin: string): Promise<void> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   const slug = lopSlug(clean);
   sSet('classPin:' + slug, pin.trim());
 
@@ -2031,6 +2165,49 @@ export async function syncSaveMasterPin(pin: string): Promise<boolean> {
     return true;
   } catch (e) {
     logFirestoreIssue('Error saving master pin to Firestore', e);
+    return false;
+  }
+}
+
+/**
+ * Save Union (Đoàn trường) PIN to Firestore & localStorage
+ */
+export async function syncSaveUnionPin(pin: string): Promise<boolean> {
+  if (!pin || pin.trim().length < 4) return false;
+  const clean = pin.trim();
+  sSet(UNION_PIN_KEY, clean);
+
+  try {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
+    await setDoc(cols.securityRef, { unionPin: clean }, { merge: true });
+    invalidateSyncCache(`security:${schoolId}`);
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error saving union pin to Firestore', e);
+    return false;
+  }
+}
+
+/**
+ * Save BGH default report filter preset to Firestore & localStorage
+ * so every computer/browser opened by BGH shares the exact same report schedule settings.
+ */
+export async function syncSaveBghReportPreset(preset: BghReportPreset): Promise<boolean> {
+  setBghReportPreset(preset);
+
+  try {
+    const schoolId = getSchoolId();
+    const cols = getSchoolCollections(schoolId);
+    await setDoc(
+      cols.securityRef,
+      { bghReportPreset: preset, bghReportPresetUpdatedAt: Date.now() },
+      { merge: true }
+    );
+    invalidateSyncCache(`security:${schoolId}`);
+    return true;
+  } catch (e) {
+    logFirestoreIssue('Error saving BGH report preset to Firestore', e);
     return false;
   }
 }
@@ -2310,7 +2487,7 @@ export async function syncAppendClassLog(
     date?: string;
   }
 ): Promise<void> {
-  const clean = (lop || '').trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return;
   const slug = lopSlug(clean);
   const ts = entry.timestamp || Date.now();
@@ -2329,29 +2506,48 @@ export async function syncAppendClassLog(
     photoCaptureTime: entry.photoCaptureTime || null,
   };
 
-  const currentLogs = getClassLogs(clean);
-  const updatedLogs = [newLog, ...currentLogs]
-    .slice(0, 120)
-    .map((log, idx) => (idx >= 8 && log.photo ? { ...log, photo: null } : log));
-  setClassLogs(clean, updatedLogs);
+  const mergeLogs = (lists: ClassOperationLog[][]): ClassOperationLog[] => {
+    const byId = new Map<string, ClassOperationLog>();
+    for (const list of lists) {
+      for (const item of list) {
+        if (item && item.id && !byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      }
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 120)
+      .map((log, idx) => (idx >= 8 && log.photo ? { ...log, photo: null } : log));
+  };
+
+  const localUpdated = mergeLogs([[newLog], getClassLogs(clean)]);
+  setClassLogs(clean, localUpdated);
 
   try {
     const cols = getSchoolCollections();
-    await setDoc(doc(cols.classesCol, slug), { lop: clean, logs: updatedLogs }, { merge: true });
+    const classRef = doc(cols.classesCol, slug);
+    const snap = await getDoc(classRef).catch(() => null);
+    const remoteLogs: ClassOperationLog[] =
+      snap && snap.exists() && Array.isArray(snap.data()?.logs) ? snap.data().logs : [];
+    const mergedLogs = mergeLogs([[newLog], remoteLogs, localUpdated]);
+    setClassLogs(clean, mergedLogs);
+    await setDoc(classRef, { lop: clean, logs: mergedLogs }, { merge: true });
   } catch (e) {
     logFirestoreIssue('Error saving class operation log to Firestore', e);
   }
 }
 
 /**
- * Clear class attendance data across Firestore (daysCol + checkinsCol) and localStorage
+ * Clear class attendance data across Firestore (daysCol + checkinsCol + logs) and localStorage
  */
 export async function syncClearClassAttendanceData(lop: string): Promise<void> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return;
   const slug = lopSlug(clean);
+  const schoolId = getSchoolId();
+  const prefix = `sc_${schoolId}:`;
 
-  const prefix = `sc_${getSchoolId()}:`;
   try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -2367,20 +2563,28 @@ export async function syncClearClassAttendanceData(lop: string): Promise<void> {
       }
     }
     keysToRemove.forEach((k) => localStorage.removeItem(k));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('app_storage_updated', { detail: { key: `day:${slug}` } }));
+    }
   } catch (e) {
     // ignore
   }
 
   try {
-    const cols = getSchoolCollections();
+    const cols = getSchoolCollections(schoolId);
     const [daysSnap, checkinsSnap] = await Promise.all([
       getDocs(query(cols.daysCol, where('lop', '==', clean))),
       getDocs(query(cols.checkinsCol, where('lop', '==', clean))),
     ]);
-    const deletePromises: Promise<void>[] = [];
+    const deletePromises: Promise<unknown>[] = [
+      setDoc(doc(cols.classesCol, slug), { lop: clean, logs: [] }, { merge: true }),
+    ];
     daysSnap.forEach((d) => deletePromises.push(deleteDoc(doc(cols.daysCol, d.id))));
     checkinsSnap.forEach((d) => deletePromises.push(deleteDoc(doc(cols.checkinsCol, d.id))));
     await Promise.all(deletePromises);
+    invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
   } catch (e) {
     logFirestoreIssue('Error clearing class attendance data from Firestore', e);
   }
@@ -2681,7 +2885,7 @@ export async function syncCleanupOldPhotosOnly(
 }
 
 export async function syncDeleteLop(lop: string): Promise<void> {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return;
   const slug = lopSlug(clean);
   const schoolId = getSchoolId();
@@ -2703,7 +2907,9 @@ export async function syncDeleteLop(lop: string): Promise<void> {
           k.includes(`classPin:${slug}`) ||
           k.includes(`roster:${slug}`) ||
           k.includes(`classLogs:${slug}`) ||
-          k.includes(`classConfig:${slug}`))
+          k.includes(`classConfig:${slug}`) ||
+          k.includes(`reportConfirmations:${slug}`) ||
+          k.includes(`classDevices:${slug}`))
       ) {
         keysToRemove.push(k);
       }
@@ -2714,7 +2920,7 @@ export async function syncDeleteLop(lop: string): Promise<void> {
   }
 
   try {
-    const cols = getSchoolCollections();
+    const cols = getSchoolCollections(schoolId);
     await Promise.all([
       deleteDoc(doc(cols.classesCol, slug)),
       deleteDoc(doc(cols.rostersCol, slug)),
@@ -2732,6 +2938,9 @@ export async function syncDeleteLop(lop: string): Promise<void> {
     checkinsSnap.forEach((d) => deletePromises.push(deleteDoc(doc(cols.checkinsCol, d.id))));
     await Promise.all(deletePromises);
     invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`teacherClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`allSchool:${schoolId}`);
+    invalidateSyncCache(`classIndex:${schoolId}`);
   } catch (e) {
     logFirestoreIssue('Error deleting class from Firestore', e);
   }
@@ -2739,7 +2948,7 @@ export async function syncDeleteLop(lop: string): Promise<void> {
 
 /**
  * Setup real-time listener for a SINGLE class and date (used by TeacherView).
- * Combines daysCol doc + sharded checkinsCol for that class & date.
+ * Combines daysCol doc + sharded checkinsCol + class config/roster/logs for that class.
  * Automatically falls back to lightweight REST polling if WebChannel Listen/channel is blocked.
  */
 export function subscribeDayData(
@@ -2747,21 +2956,26 @@ export function subscribeDayData(
   date: string,
   onUpdate: (day: DayData) => void
 ): () => void {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean || !date) return () => {};
   const slug = lopSlug(clean);
   const docId = `${slug}_${date}`;
 
   let disposed = false;
-  let unsubDay: (() => void) | null = null;
-  let unsubCheckins: (() => void) | null = null;
+  const unsubs: (() => void)[] = [];
   let pollTimer: number | null = null;
 
   let latestBaseDay: DayData = sGet<DayData>(`day:${slug}:${date}`, { status: 'open', records: {} });
   let latestCheckins: ShardedCheckinDoc[] = [];
+  let hasRemoteDayDoc = false;
 
   const emitMerged = () => {
     if (disposed) return;
+    if (!hasRemoteDayDoc && latestCheckins.length === 0) {
+      sRemove(`day:${slug}:${date}`);
+      onUpdate({ status: 'open', records: {} });
+      return;
+    }
     const merged = mergeDayWithCheckins(latestBaseDay, latestCheckins);
     sSet(`day:${slug}:${date}`, merged);
     onUpdate(merged);
@@ -2773,24 +2987,30 @@ export function subscribeDayData(
 
     if (canStream) {
       const cols = getSchoolRealtimeCollections();
-      unsubDay = onSnapshot(
-        rtDoc(cols.daysCol, docId),
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data();
-            latestBaseDay = {
-              status: data.status || 'open',
-              closedAt: data.closedAt,
-              records: data.records || {},
-              deletedAt: data.deletedAt || undefined,
-              dailyReportSignoff: data.dailyReportSignoff || undefined,
-            };
+      unsubs.push(
+        onSnapshot(
+          rtDoc(cols.daysCol, docId),
+          (snap) => {
+            if (snap.exists()) {
+              hasRemoteDayDoc = true;
+              const data = snap.data();
+              latestBaseDay = {
+                status: data.status || 'open',
+                closedAt: data.closedAt,
+                records: data.records || {},
+                deletedAt: data.deletedAt || undefined,
+                dailyReportSignoff: data.dailyReportSignoff || undefined,
+              };
+            } else {
+              hasRemoteDayDoc = false;
+              latestBaseDay = { status: 'open', records: {} };
+            }
             emitMerged();
+          },
+          (err) => {
+            logFirestoreIssue('Day data snapshot error', err);
           }
-        },
-        (err) => {
-          logFirestoreIssue('Day data snapshot error', err);
-        }
+        )
       );
 
       const checkinsQuery = rtQuery(
@@ -2798,18 +3018,69 @@ export function subscribeDayData(
         rtWhere('lop', '==', clean),
         rtWhere('date', '==', date)
       );
-      unsubCheckins = onSnapshot(
-        checkinsQuery,
-        (snap) => {
-          const next: ShardedCheckinDoc[] = [];
-          snap.forEach((d) => next.push(d.data() as ShardedCheckinDoc));
-          latestCheckins = next;
-          emitMerged();
-        },
-        (err) => {
-          logFirestoreIssue('Checkins snapshot error', err);
-        }
+      unsubs.push(
+        onSnapshot(
+          checkinsQuery,
+          (snap) => {
+            const next: ShardedCheckinDoc[] = [];
+            snap.forEach((d) => next.push(d.data() as ShardedCheckinDoc));
+            latestCheckins = next;
+            emitMerged();
+          },
+          (err) => {
+            logFirestoreIssue('Checkins snapshot error', err);
+          }
+        )
       );
+
+      // Stream this class's config, roster, and logs so edits from BGH or another PC appear live
+      unsubs.push(
+        onSnapshot(
+          rtDoc(cols.configsCol, slug),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              if (data?.config) sSet('classConfig:' + slug, data.config);
+              if (data?.reportConfirmations) sSet('reportConfirmations:' + slug, data.reportConfirmations);
+            }
+          },
+          (err) => logFirestoreIssue('Class config snapshot error', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          rtDoc(cols.rostersCol, slug),
+          (snap) => {
+            if (snap.exists() && snap.data()?.students) {
+              sSet('roster:' + slug, snap.data().students);
+            }
+          },
+          (err) => logFirestoreIssue('Class roster snapshot error', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          rtDoc(cols.classesCol, slug),
+          (snap) => {
+            if (snap.exists() && Array.isArray(snap.data()?.logs)) {
+              setClassLogs(clean, snap.data().logs);
+            }
+          },
+          (err) => logFirestoreIssue('Class logs snapshot error', err)
+        )
+      );
+
+      if (disposed) {
+        unsubs.forEach((u) => {
+          try {
+            u();
+          } catch {
+            // ignore
+          }
+        });
+      }
       return;
     }
 
@@ -2833,8 +3104,13 @@ export function subscribeDayData(
     if (pollTimer !== null && typeof window !== 'undefined') {
       window.clearInterval(pollTimer);
     }
-    if (unsubDay) unsubDay();
-    if (unsubCheckins) unsubCheckins();
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
   };
 }
 
@@ -2870,14 +3146,15 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
 
     const cols = getSchoolRealtimeCollections();
 
-    // 1. Master PIN & System Settings snapshot listener
+    // 1. Master PIN, Union PIN, Report Preset & System Settings snapshot listener
     try {
       const unsubSec = onSnapshot(
         cols.securityRef,
         (snap) => {
           if (snap.exists()) {
             const d = snap.data();
-            if (d?.masterPin) sSet(MASTER_PIN_KEY, d.masterPin);
+            if (d?.masterPin) sSet(MASTER_PIN_KEY, String(d.masterPin).trim());
+            if (d?.unionPin) sSet(UNION_PIN_KEY, String(d.unionPin).trim());
             if (d?.schoolDisplayName) sSet(SCHOOL_DISPLAY_NAME_KEY, d.schoolDisplayName);
             if (d?.schoolLogo !== undefined) sSet(SCHOOL_LOGO_KEY, d.schoolLogo || '');
             if (d?.maxLateDays !== undefined) sSet(MAX_LATE_DAYS_KEY, Number(d.maxLateDays));
@@ -2885,6 +3162,9 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
             if (d?.attendanceStart) setSchoolAttendanceStart(d.attendanceStart as SchoolAttendanceStart);
             if (d?.defaultGps !== undefined) {
               setSchoolDefaultGps(normalizeSchoolDefaultGps(d.defaultGps as SchoolDefaultGps));
+            }
+            if (d?.bghReportPreset) {
+              setBghReportPreset(d.bghReportPreset as BghReportPreset);
             }
             onUpdate();
           }
@@ -2926,9 +3206,11 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
             const data = d.data();
             if (data && data.lop) lopList.push(data.lop);
             if (data && Array.isArray(data.logs)) sSet('classLogs:' + d.id, data.logs);
+            else sSet('classLogs:' + d.id, []);
           });
-          lopList.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+          lopList.sort(compareViNumeric);
           sSet(ROSTER_LIST_KEY, lopList);
+          reconcileSchoolClassesInLocalStorage(lopList);
           onUpdate();
         },
         (err) => logFirestoreIssue('Classes sync error', err)
@@ -2975,33 +3257,55 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
       logFirestoreIssue('Error attaching configs snapshot listener', e);
     }
 
-    // Track base days & today's sharded checkins so Admin/Union stays synced in real time
-    let todayCheckinsMap: Record<string, ShardedCheckinDoc[]> = {};
+    // Maintain authoritative maps of BOTH daysCol AND all checkinsCol so Admin/Union/ReportsModal
+    // always produce 100% identical numbers (including _extra sessions, past dates, and deletions)
+    let baseDaysMap: Record<string, DayData> = {};
+    let checkinsByDayKey: Record<string, ShardedCheckinDoc[]> = {};
+    let daysInitialized = false;
+    let checkinsInitialized = false;
+
+    const flushUnifiedSchoolDays = () => {
+      if (disposed) return;
+      const allKeys = new Set<string>([
+        ...Object.keys(baseDaysMap),
+        ...Object.keys(checkinsByDayKey),
+      ]);
+      allKeys.forEach((dayKey) => {
+        const baseDay = baseDaysMap[dayKey] || { status: 'open', records: {} };
+        const items = checkinsByDayKey[dayKey] || [];
+        const merged = items.length > 0 ? mergeDayWithCheckins(baseDay, items) : baseDay;
+        sSet(dayKey, merged);
+      });
+      if (daysInitialized && checkinsInitialized) {
+        reconcileSchoolDaysInLocalStorage(allKeys);
+      }
+      onUpdate();
+    };
 
     // 6. Days snapshot
     try {
       const unsubDays = onSnapshot(
         cols.daysCol,
         (snap) => {
-          const todayStr = localDateKey();
+          const nextBase: Record<string, DayData> = {};
           snap.forEach((d) => {
             const data = d.data();
             if (data && data.lop && data.date) {
-              const slug = lopSlug(data.lop);
-              let dayData: DayData = {
+              const canonical = resolveCanonicalLop(data.lop);
+              const slug = lopSlug(canonical);
+              const dayKey = `day:${slug}:${data.date}`;
+              nextBase[dayKey] = {
                 status: data.status || 'open',
                 closedAt: data.closedAt || undefined,
                 records: data.records || {},
                 deletedAt: data.deletedAt || undefined,
                 dailyReportSignoff: data.dailyReportSignoff || undefined,
               };
-              if (data.date === todayStr && todayCheckinsMap[slug]) {
-                dayData = mergeDayWithCheckins(dayData, todayCheckinsMap[slug]);
-              }
-              sSet(`day:${slug}:${data.date}`, dayData);
             }
           });
-          onUpdate();
+          baseDaysMap = nextBase;
+          daysInitialized = true;
+          flushUnifiedSchoolDays();
         },
         (err) => logFirestoreIssue('Days sync error', err)
       );
@@ -3010,35 +3314,31 @@ export function subscribeAllSchoolData(onUpdate: () => void): () => void {
       logFirestoreIssue('Error attaching days snapshot listener', e);
     }
 
-    // 7. Today's sharded checkins listener for Admin/Union real-time updates
+    // 7. All sharded checkins listener for Admin/Union real-time updates (covers main + _extra + all dates)
     try {
-      const todayStr = localDateKey();
-      const unsubTodayCheckins = onSnapshot(
-        rtQuery(cols.checkinsCol, rtWhere('date', '==', todayStr)),
+      const unsubAllCheckins = onSnapshot(
+        cols.checkinsCol,
         (snap) => {
-          const bySlug: Record<string, ShardedCheckinDoc[]> = {};
+          const nextByDayKey: Record<string, ShardedCheckinDoc[]> = {};
           snap.forEach((d) => {
             const item = d.data() as ShardedCheckinDoc;
-            if (item && item.lop) {
-              const sl = lopSlug(item.lop);
-              if (!bySlug[sl]) bySlug[sl] = [];
-              bySlug[sl].push(item);
+            if (item && item.lop && item.date) {
+              const canonical = resolveCanonicalLop(item.lop);
+              const sl = lopSlug(canonical);
+              const dayKey = `day:${sl}:${item.date}`;
+              if (!nextByDayKey[dayKey]) nextByDayKey[dayKey] = [];
+              nextByDayKey[dayKey].push(item);
             }
           });
-          todayCheckinsMap = bySlug;
-
-          Object.entries(bySlug).forEach(([slug, items]) => {
-            const existingLocal = sGet<DayData>(`day:${slug}:${todayStr}`, { status: 'open', records: {} });
-            const merged = mergeDayWithCheckins(existingLocal, items);
-            sSet(`day:${slug}:${todayStr}`, merged);
-          });
-          onUpdate();
+          checkinsByDayKey = nextByDayKey;
+          checkinsInitialized = true;
+          flushUnifiedSchoolDays();
         },
-        (err) => logFirestoreIssue('Today checkins sync error', err)
+        (err) => logFirestoreIssue('All checkins sync error', err)
       );
-      unsubs.push(unsubTodayCheckins);
+      unsubs.push(unsubAllCheckins);
     } catch (e) {
-      logFirestoreIssue('Error attaching today checkins snapshot listener', e);
+      logFirestoreIssue('Error attaching checkins snapshot listener', e);
     }
 
     if (disposed) {

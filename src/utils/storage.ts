@@ -28,6 +28,75 @@ export function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+const VIETNAM_TZ = 'Asia/Ho_Chi_Minh';
+let vnDateTimeFormatter: Intl.DateTimeFormat | null = null;
+
+function getVietnamParts(d: Date): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  try {
+    if (!vnDateTimeFormatter && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+      vnDateTimeFormatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone: VIETNAM_TZ,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    }
+    if (vnDateTimeFormatter) {
+      const parts = vnDateTimeFormatter.formatToParts(d);
+      const map: Record<string, string> = {};
+      for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+      }
+      const year = Number(map.year);
+      const month = Number(map.month);
+      const day = Number(map.day);
+      const rawHour = Number(map.hour);
+      const hour = rawHour === 24 ? 0 : rawHour;
+      const minute = Number(map.minute);
+      const second = Number(map.second);
+      if (
+        Number.isFinite(year) &&
+        Number.isFinite(month) &&
+        Number.isFinite(day) &&
+        Number.isFinite(hour) &&
+        Number.isFinite(minute) &&
+        Number.isFinite(second)
+      ) {
+        return { year, month, day, hour, minute, second };
+      }
+    }
+  } catch {
+    // Fallback to fixed UTC+7 offset below
+  }
+  const shifted = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+    second: shifted.getUTCSeconds(),
+  };
+}
+
+export function compareViNumeric(a: string, b: string): number {
+  return String(a || '').localeCompare(String(b || ''), 'vi', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
 export function lopSlug(lop: string): string {
   return String(lop || '')
     .trim()
@@ -35,11 +104,13 @@ export function lopSlug(lop: string): string {
 }
 
 export function localDateKey(d: Date = new Date()): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const p = getVietnamParts(d);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 }
 
 export function localTimeKey(d: Date = new Date()): string {
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const p = getVietnamParts(d);
+  return `${pad(p.hour)}:${pad(p.minute)}`;
 }
 
 export function addMinutesToTime(timeStr: string, minutesToAdd: number): string {
@@ -55,7 +126,8 @@ export function fmtTime(ts: number | undefined): string {
   if (!ts) return '—';
   const d = new Date(ts);
   if (isNaN(d.getTime())) return '—';
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const p = getVietnamParts(d);
+  return `${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
 }
 
 export const EXTRA_SESSION_SUFFIX = '_extra';
@@ -142,13 +214,8 @@ export function format24hDateTime(val: number | string | Date | undefined | null
 
   if (isNaN(date.getTime())) return String(val);
 
-  const hh = pad(date.getHours());
-  const mm = pad(date.getMinutes());
-  const d = pad(date.getDate());
-  const m = pad(date.getMonth() + 1);
-  const y = date.getFullYear();
-
-  return `${hh}h${mm}, ${d}/${m}/${y}`;
+  const p = getVietnamParts(date);
+  return `${pad(p.hour)}h${pad(p.minute)}, ${pad(p.day)}/${pad(p.month)}/${p.year}`;
 }
 
 // Storage helpers & School Tenant Isolation
@@ -471,20 +538,166 @@ export function sSet<T>(key: string, value: T): boolean {
   }
 }
 
+export function sRemove(key: string): void {
+  try {
+    const scopedKey = `sc_${getSchoolId()}:${key}`;
+    localStorage.removeItem(scopedKey);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('app_storage_updated', { detail: { key } }));
+    }
+  } catch (e) {
+    console.warn('sRemove error for key:', key, e);
+  }
+}
+
 export const ROSTER_LIST_KEY = 'rosters:list';
 
 export function getLopList(): string[] {
   const list = sGet<string[]>(ROSTER_LIST_KEY, []);
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  const uniqueMap = new Map<string, string>();
+  for (const item of list) {
+    const clean = String(item || '').trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (!uniqueMap.has(lower)) uniqueMap.set(lower, clean);
+  }
+  return Array.from(uniqueMap.values()).sort(compareViNumeric);
+}
+
+/**
+ * Resolve any class name variant (e.g. "10a1" from an old QR code) to the canonical
+ * class name stored in ROSTER_LIST_KEY (e.g. "10A1") so every device/browser reads & writes
+ * the exact same Firestore docs and localStorage keys.
+ */
+export function resolveCanonicalLop(lop: string): string {
+  const clean = String(lop || '').trim();
+  if (!clean) return '';
+  const list = getLopList();
+  const matched = list.find((c) => c.trim().toLowerCase() === clean.toLowerCase());
+  return matched || clean;
 }
 
 export function ensureLopInList(lop: string): void {
-  const clean = lop.trim();
+  const clean = resolveCanonicalLop(lop);
   if (!clean) return;
   const list = getLopList();
-  if (!list.includes(clean)) {
+  if (!list.some((l) => l.toLowerCase() === clean.toLowerCase())) {
     list.push(clean);
+    list.sort(compareViNumeric);
     sSet(ROSTER_LIST_KEY, list);
+  }
+}
+
+/**
+ * Remove stale class-scoped keys from localStorage when Firestore no longer has those classes
+ * (e.g., a class was deleted on another computer/browser).
+ */
+export function reconcileSchoolClassesInLocalStorage(validLops: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const schoolId = getSchoolId();
+    const prefix = `sc_${schoolId}:`;
+    const validSlugs = new Set<string>();
+    validLops.forEach((l) => {
+      const sl = lopSlug(l);
+      if (sl) {
+        validSlugs.add(sl);
+        validSlugs.add(sl.toLowerCase());
+      }
+    });
+
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const rel = k.slice(prefix.length);
+
+      let slugCandidate = '';
+      if (rel.startsWith('day:')) {
+        const rest = rel.slice('day:'.length);
+        const idx = rest.indexOf(':');
+        slugCandidate = idx > 0 ? rest.slice(0, idx) : '';
+      } else if (rel.startsWith('roster:')) {
+        slugCandidate = rel.slice('roster:'.length);
+      } else if (rel.startsWith('classConfig:')) {
+        slugCandidate = rel.slice('classConfig:'.length);
+      } else if (rel.startsWith('classPin:')) {
+        slugCandidate = rel.slice('classPin:'.length);
+      } else if (rel.startsWith('classLogs:')) {
+        slugCandidate = rel.slice('classLogs:'.length);
+      } else if (rel.startsWith('reportConfirmations:')) {
+        slugCandidate = rel.slice('reportConfirmations:'.length);
+      } else if (rel.startsWith('classDevices:')) {
+        slugCandidate = rel.slice('classDevices:'.length);
+      }
+
+      if (slugCandidate && !validSlugs.has(slugCandidate) && !validSlugs.has(slugCandidate.toLowerCase())) {
+        keysToRemove.push(k);
+      }
+    }
+
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+/**
+ * Remove stale day keys for a single class when Firestore no longer contains those dates
+ * (e.g., class attendance was cleared/reset on another device).
+ */
+export function reconcileClassDaysInLocalStorage(lop: string, validDates: Set<string>): void {
+  if (typeof window === 'undefined' || !lop) return;
+  try {
+    const schoolId = getSchoolId();
+    const prefix = `sc_${schoolId}:`;
+    const targetSlugs = new Set<string>([lopSlug(lop), ...resolveAlternateLopSlugs(lop)].filter(Boolean));
+    const keysToRemove: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const rel = k.slice(prefix.length);
+      if (!rel.startsWith('day:')) continue;
+      const rest = rel.slice('day:'.length);
+      const sep = rest.indexOf(':');
+      if (sep <= 0) continue;
+      const keySlug = rest.slice(0, sep);
+      const dateStr = rest.slice(sep + 1);
+      if (targetSlugs.has(keySlug) && !validDates.has(dateStr)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+/**
+ * Remove stale day keys across the entire school when Firestore's authoritative days+checkins
+ * no longer contain those class-date entries.
+ */
+export function reconcileSchoolDaysInLocalStorage(validDayKeys: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const schoolId = getSchoolId();
+    const prefix = `sc_${schoolId}:`;
+    const keysToRemove: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const rel = k.slice(prefix.length);
+      if (!rel.startsWith('day:')) continue;
+      if (!validDayKeys.has(rel)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage cleanup errors
   }
 }
 
@@ -617,32 +830,56 @@ export function checkAndApplyDebtExpiration(lop: string, date: string, day: DayD
 }
 
 export function getDayData(lop: string, date: string): DayData {
-  const key = `day:${lopSlug(lop)}:${date}`;
-  let existing = sGet<DayData | null>(key, null);
+  if (!lop || !date) return { status: 'open', records: {} };
+  const canonical = resolveCanonicalLop(lop);
+  const primarySlug = lopSlug(canonical);
+  const primaryKey = `day:${primarySlug}:${date}`;
+  let existing = sGet<DayData | null>(primaryKey, null);
+
   if (!existing) {
-    existing = { status: 'open', records: {} };
-    sSet(key, existing);
-  } else {
-    if (checkAndApplyDebtExpiration(lop, date, existing)) {
-      sSet(key, existing);
+    for (const altSlug of resolveAlternateLopSlugs(lop)) {
+      const alt = sGet<DayData | null>(`day:${altSlug}:${date}`, null);
+      if (alt) {
+        existing = alt;
+        break;
+      }
     }
+  }
+
+  // IMPORTANT: Pure read — NEVER write empty ghost { status: 'open', records: {} } to localStorage
+  // so viewing an unrecorded date on one computer never creates phantom days/absences in reports!
+  if (!existing) {
+    return { status: 'open', records: {} };
+  }
+
+  if (checkAndApplyDebtExpiration(canonical, date, existing)) {
+    sSet(primaryKey, existing);
   }
   return existing;
 }
 
 export function setDayData(lop: string, date: string, day: DayData): boolean {
-  const key = `day:${lopSlug(lop)}:${date}`;
+  const canonical = resolveCanonicalLop(lop);
+  const key = `day:${lopSlug(canonical)}:${date}`;
   return sSet(key, day);
 }
 
 export function getClassLogs(lop: string): ClassOperationLog[] {
   if (!lop) return [];
-  return sGet<ClassOperationLog[]>('classLogs:' + lopSlug(lop), []);
+  const canonical = resolveCanonicalLop(lop);
+  const primary = sGet<ClassOperationLog[]>('classLogs:' + lopSlug(canonical), []);
+  if (primary.length > 0) return primary;
+  for (const altSlug of resolveAlternateLopSlugs(lop)) {
+    const alt = sGet<ClassOperationLog[]>('classLogs:' + altSlug, []);
+    if (alt.length > 0) return alt;
+  }
+  return primary;
 }
 
 export function setClassLogs(lop: string, logs: ClassOperationLog[]): boolean {
   if (!lop) return false;
-  return sSet('classLogs:' + lopSlug(lop), logs.slice(0, 120));
+  const canonical = resolveCanonicalLop(lop);
+  return sSet('classLogs:' + lopSlug(canonical), logs.slice(0, 120));
 }
 
 // Distance Calculation (Haversine in meters)
@@ -1710,8 +1947,7 @@ export function isRecordMatchingTimeWindow(
     record?.excuseDecidedAt ||
     record?.lastUpdatedByTeacherAt;
   if (ts) {
-    const dt = new Date(ts);
-    hm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    hm = localTimeKey(new Date(ts));
   }
 
   if (filter.startTime <= filter.endTime) {
@@ -1797,6 +2033,8 @@ export function getReportModeLabel(
   return extras.length > 0 ? `${baseLabel} • ${extras.join(' • ')}` : baseLabel;
 }
 
+export const BGH_REPORT_PRESET_KEY = 'bgh_report_preset';
+
 export interface BghReportPreset extends ReportFilterConfig {
   reportMode: ReportMode;
 }
@@ -1804,7 +2042,7 @@ export interface BghReportPreset extends ReportFilterConfig {
 export function getBghReportPreset(): BghReportPreset {
   const today = localDateKey();
   const weekRange = getWeekRange(today);
-  return sGet<BghReportPreset>('bgh_report_preset', {
+  return sGet<BghReportPreset>(BGH_REPORT_PRESET_KEY, {
     reportMode: 'week',
     startDate: weekRange.start,
     endDate: weekRange.end,
@@ -1818,7 +2056,7 @@ export function getBghReportPreset(): BghReportPreset {
 }
 
 export function setBghReportPreset(preset: BghReportPreset): void {
-  sSet('bgh_report_preset', preset);
+  sSet(BGH_REPORT_PRESET_KEY, preset);
 }
 
 export function getClassReportConfirmationsMap(lop: string): Record<string, MonthlyReportSignoff> {
@@ -1891,8 +2129,9 @@ export function getAttendanceReport(
   targetValue: string,
   filter?: ReportFilterConfig
 ): ClassAttendanceReport {
-  const roster = getRoster(lop);
-  const slug = lopSlug(lop);
+  const canonicalLop = resolveCanonicalLop(lop);
+  const roster = getRoster(canonicalLop);
+  const slug = lopSlug(canonicalLop);
   const prefix = `sc_${getSchoolId()}:day:${slug}:`;
 
   const dayRecordsList: {
@@ -1901,13 +2140,15 @@ export function getAttendanceReport(
     isFinalized: boolean;
   }[] = [];
 
-  const classCfg = getClassConfig(lop);
+  const classCfg = getClassConfig(canonicalLop);
+  const seenDates = new Set<string>();
 
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.startsWith(prefix)) {
         const dateStr = k.replace(prefix, '');
+        if (seenDates.has(dateStr)) continue;
         if (
           isDateInReportRange(dateStr, mode, targetValue, filter) &&
           !isClassSessionBeforeAttendanceStart(dateStr, classCfg) &&
@@ -1915,6 +2156,13 @@ export function getAttendanceReport(
         ) {
           const dayData = sGet<DayData | null>(k.replace(`sc_${getSchoolId()}:`, ''), null);
           if (dayData && dayData.records) {
+            const hasAnyRecord = Object.keys(dayData.records).length > 0;
+            const isExplicitlyFinalizedOrClosed =
+              dayData.status === 'closed' || Boolean(dayData.dailyReportSignoff?.isFinalized);
+            // Ignore empty open placeholder days so every device computes identical day & absence counts
+            if (!hasAnyRecord && !isExplicitlyFinalizedOrClosed) {
+              continue;
+            }
             if (filter?.enableTimeFilter && filter.startTime && filter.endTime) {
               const isExtra = isExtraSessionDateKey(dateStr);
               const effCfg = getEffectiveSessionConfig(classCfg, isExtra ? 'extra' : 'main');
@@ -1930,6 +2178,7 @@ export function getAttendanceReport(
                 continue;
               }
             }
+            seenDates.add(dateStr);
             dayRecordsList.push({
               date: dateStr,
               records: dayData.records,
@@ -1942,6 +2191,9 @@ export function getAttendanceReport(
   } catch (e) {
     console.error('Error computing attendance report', e);
   }
+
+  // Deterministic chronological ordering across all browsers/OSes
+  dayRecordsList.sort((a, b) => a.date.localeCompare(b.date));
 
   const totalDays = dayRecordsList.length;
   const finalizedDaysCount = dayRecordsList.filter((d) => d.isFinalized).length;
@@ -2184,8 +2436,16 @@ export function getDetailedAbsenceRecords(
     console.error('Error computing detailed absence records', e);
   }
 
-  // Sort by date descending
-  return result.sort((a, b) => b.date.localeCompare(a.date));
+  // Sort deterministically: date desc -> class -> studentId -> name
+  return result.sort((a, b) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    const lopCmp = compareViNumeric(a.lop || '', b.lop || '');
+    if (lopCmp !== 0) return lopCmp;
+    const idCmp = compareViNumeric(a.studentId, b.studentId);
+    if (idCmp !== 0) return idCmp;
+    return compareViNumeric(a.name, b.name);
+  });
 }
 
 export function getSchoolAttendanceReport(
@@ -2308,7 +2568,15 @@ export function getAllDetailedAbsenceRecords(
     const recs = getDetailedAbsenceRecords(lop, mode, targetValue, filter);
     allAbsences = allAbsences.concat(recs);
   });
-  return allAbsences.sort((a, b) => b.date.localeCompare(a.date));
+  return allAbsences.sort((a, b) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    const lopCmp = compareViNumeric(a.lop || '', b.lop || '');
+    if (lopCmp !== 0) return lopCmp;
+    const idCmp = compareViNumeric(a.studentId, b.studentId);
+    if (idCmp !== 0) return idCmp;
+    return compareViNumeric(a.name, b.name);
+  });
 }
 
 /**
