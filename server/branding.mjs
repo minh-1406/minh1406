@@ -400,7 +400,7 @@ export async function renderSchoolPngIcon(schoolId, variant) {
     const logo = await Jimp.fromBuffer(rawBuf);
 
     const size = variant === '180' ? 180 : variant === '192' ? 192 : 512;
-    const needsOpaqueBg = variant === '180' || variant === 'maskable-512';
+    const needsOpaqueBg = variant === '180' || variant === '512' || variant === 'maskable-512';
     const paddingRatio = variant === 'maskable-512' ? 0.16 : needsOpaqueBg ? 0.07 : 0.02;
     const maxDraw = Math.max(16, Math.round(size * (1 - paddingRatio * 2)));
 
@@ -535,26 +535,38 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop, origin = '') {
   if (lop) manifestParams.set('lop', lop);
   if (meta.version) manifestParams.set('v', meta.version);
 
+  const launchParams = new URLSearchParams();
+  if (role && VALID_ROLES.has(role)) launchParams.set('role', role);
+  if (lop) launchParams.set('lop', lop);
+  const launchQs = launchParams.toString();
+  const canonicalPath = `/s/${encodeURIComponent(meta.schoolId)}${launchQs ? `?${launchQs}` : ''}`;
+
   const manifestHref = `/school-manifest.webmanifest?${manifestParams.toString()}`;
   const vQs = meta.version && meta.version !== 'fallback' ? `?v=${encodeURIComponent(meta.version)}` : '';
-  const appleIconHref = hasCustomLogo
+  const appleIconPath = hasCustomLogo
     ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/180.png${vQs}`
     : '/apple-touch-icon.png';
-  const favIconHref = hasCustomLogo
+  const favIconPath = hasCustomLogo
     ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/192.png${vQs}`
     : '/pwa-192x192.png';
   const ogImagePath = hasCustomLogo
     ? `/api/school-icon/${encodeURIComponent(meta.schoolId)}/512.png${vQs}`
     : '/pwa-512x512.png';
+
   const cleanOrigin = String(origin || '').replace(/\/+$/, '');
-  const ogImageHref = cleanOrigin ? `${cleanOrigin}${ogImagePath}` : ogImagePath;
+  const abs = (p) => (cleanOrigin ? `${cleanOrigin}${p}` : p);
+
+  const canonicalUrl = abs(canonicalPath);
+  const appleIconHref = abs(appleIconPath);
+  const favIconHref = abs(favIconPath);
+  const ogImageHref = abs(ogImagePath);
   const fallbackLogoUrl = getBundledSchoolLogoPublicUrl(meta.schoolId);
 
   const initialBrandingPayload = {
     schoolId: meta.schoolId,
     displayName: meta.displayName,
     hasCustomLogo,
-    logoUrl: hasCustomLogo ? favIconHref : '',
+    logoUrl: hasCustomLogo ? favIconPath : '',
     fallbackLogoUrl,
     logoHash: meta.logoHash || '',
     version: meta.version,
@@ -582,16 +594,27 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop, origin = '') {
   out = out.replace(/<link\s+rel="(?:shortcut\s+)?icon"[^>]*>/gi, '');
   out = out.replace(/<link\s+rel="apple-touch-icon(?:-precomposed)?"[^>]*>/gi, '');
   out = out.replace(/<link\s+rel="manifest"[^>]*>/gi, '');
+  out = out.replace(/<meta\s+property="og:(?:url|site_name|image(?::[^"]*)?)"[^>]*>/gi, '');
+  out = out.replace(/<meta\s+name="twitter:(?:title|description|image)"[^>]*>/gi, '');
 
   const injectedHeadSnippet = [
     hasCustomLogo
-      ? `<link rel="preload" as="image" href="${escapeHtmlAttr(favIconHref)}" fetchpriority="high" />`
+      ? `<link rel="preload" as="image" href="${escapeHtmlAttr(favIconPath)}" fetchpriority="high" />`
       : '',
+    `<link rel="shortcut icon" type="image/png" href="${escapeHtmlAttr(favIconHref)}" />`,
     `<link rel="icon" type="image/png" sizes="192x192" href="${escapeHtmlAttr(favIconHref)}" />`,
     `<link rel="apple-touch-icon" sizes="180x180" href="${escapeHtmlAttr(appleIconHref)}" />`,
     `<link rel="apple-touch-icon" href="${escapeHtmlAttr(appleIconHref)}" />`,
     `<link rel="manifest" href="${escapeHtmlAttr(manifestHref)}" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="${escapeHtmlAttr(meta.displayName || 'Điểm Danh GPS')}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeHtmlAttr(ogImageHref)}" />`,
+    `<meta property="og:image:type" content="image/png" />`,
+    `<meta property="og:image:width" content="512" />`,
+    `<meta property="og:image:height" content="512" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(fullTitle)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />`,
     `<meta name="twitter:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
     `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`,
   ]
@@ -613,7 +636,7 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop, origin = '') {
     const onErrorFallback = fallbackLogoUrl
       ? ` onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtmlAttr(fallbackLogoUrl)}';}"`
       : '';
-    const splashHtml = `<div id="root"><div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#EEF1E7;color:#1F3B32;font-family:'Be Vietnam Pro',system-ui,sans-serif;"><img src="${escapeHtmlAttr(favIconHref)}" alt="${escapeHtmlAttr(meta.displayName)}" width="96" height="96"${onErrorFallback} style="width:96px;height:96px;object-fit:contain;margin-bottom:14px;filter:drop-shadow(0 2px 6px rgba(31,59,50,0.12));" /><div style="font-size:18px;font-weight:800;letter-spacing:-0.01em;color:#1B241F;">${escapeHtmlAttr(meta.displayName)}</div><div style="margin-top:6px;font-size:13px;font-weight:700;color:#245346;background:#E1EEE8;border:1px solid rgba(62,124,107,0.35);padding:4px 12px;border-radius:999px;">${escapeHtmlAttr(splashSubtitle)}</div><div style="margin-top:12px;font-size:12px;color:#5B6A61;">Đang mở trang điểm danh...</div></div></div>`;
+    const splashHtml = `<div id="root"><div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#EEF1E7;color:#1F3B32;font-family:'Be Vietnam Pro',system-ui,sans-serif;"><img src="${escapeHtmlAttr(favIconPath)}" alt="${escapeHtmlAttr(meta.displayName)}" width="96" height="96"${onErrorFallback} style="width:96px;height:96px;object-fit:contain;margin-bottom:14px;filter:drop-shadow(0 2px 6px rgba(31,59,50,0.12));" /><div style="font-size:18px;font-weight:800;letter-spacing:-0.01em;color:#1B241F;">${escapeHtmlAttr(meta.displayName)}</div><div style="margin-top:6px;font-size:13px;font-weight:700;color:#245346;background:#E1EEE8;border:1px solid rgba(62,124,107,0.35);padding:4px 12px;border-radius:999px;">${escapeHtmlAttr(splashSubtitle)}</div><div style="margin-top:12px;font-size:12px;color:#5B6A61;">Đang mở trang điểm danh...</div></div></div>`;
     out = out.replace('<div id="root"></div>', splashHtml);
   }
 

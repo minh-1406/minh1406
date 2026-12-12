@@ -85,6 +85,8 @@ async function startServer() {
     const customPng = schoolId ? await renderSchoolPngIcon(schoolId, variant) : null;
     if (customPng) {
       res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Content-Length', String(customPng.length));
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader(
         'Cache-Control',
         req.query.v
@@ -98,6 +100,7 @@ async function startServer() {
     const fallbackPath = getDefaultIconPath(variant, isProd);
     if (fs.existsSync(fallbackPath)) {
       res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(fallbackPath);
       return;

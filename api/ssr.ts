@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   extractSchoolParamsFromUrl,
+  extractSchoolFromCookieHeader,
   fetchSchoolBrandingMeta,
   injectSchoolMetaIntoHtml,
 } from '../server/branding.mjs';
@@ -18,6 +19,18 @@ function resolveIndexHtmlPath(): string {
   return candidates[0];
 }
 
+function getVercelOrigin(req: IncomingMessage): string {
+  const rawProto = req.headers['x-forwarded-proto'];
+  const proto = String(Array.isArray(rawProto) ? rawProto[0] : rawProto || 'https')
+    .split(',')[0]
+    .trim() || 'https';
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const host = String(Array.isArray(rawHost) ? rawHost[0] : rawHost || '')
+    .split(',')[0]
+    .trim();
+  return host ? `${proto}://${host}` : '';
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
     const htmlPath = resolveIndexHtmlPath();
@@ -28,10 +41,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     let html = fs.readFileSync(htmlPath, 'utf-8');
-    const { schoolId, role, lop } = extractSchoolParamsFromUrl(req.url || '/');
+    let { schoolId, role, lop } = extractSchoolParamsFromUrl(req.url || '/');
+    if (schoolId === 'default' && (role || lop)) {
+      const cookieSchool = extractSchoolFromCookieHeader(String(req.headers.cookie || ''));
+      if (cookieSchool) {
+        schoolId = cookieSchool;
+      }
+    }
+
     if (schoolId !== 'default') {
       const meta = await fetchSchoolBrandingMeta(schoolId);
-      html = injectSchoolMetaIntoHtml(html, meta, role, lop);
+      const origin = getVercelOrigin(req);
+      html = injectSchoolMetaIntoHtml(html, meta, role, lop, origin);
     }
 
     res.statusCode = 200;

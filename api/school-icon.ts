@@ -39,13 +39,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (customPng) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Content-Length', String(customPng.length));
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader(
         'Cache-Control',
         parsed.searchParams.get('v')
           ? 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
           : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400'
       );
-      res.end(customPng);
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(customPng);
+      }
       return;
     }
 
@@ -54,8 +60,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const buf = fs.readFileSync(fallbackPath);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      res.end(buf);
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(buf);
+      }
       return;
     }
 

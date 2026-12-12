@@ -23,6 +23,10 @@
       "destination": "/api/school-manifest"
     },
     {
+      "source": "/manifest.webmanifest",
+      "destination": "/api/school-manifest"
+    },
+    {
       "source": "/api/school-icon/:schoolId/:file",
       "destination": "/api/school-icon?schoolId=:schoolId&file=:file"
     },
