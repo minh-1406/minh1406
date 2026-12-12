@@ -120,8 +120,10 @@ export interface AttendanceRecord {
   excuseReason?: string;
   excusePhoto?: string | null;
   excusePhotoCaptureTime?: string | null;
+  excusePhotoFingerprint?: string;
   proxyPhoto?: string | null;
   proxyPhotoCaptureTime?: string | null;
+  proxyPhotoFingerprint?: string;
   proxyPhotoRawFingerprint?: string;
   proxyPhotoMetadata?: PhotoExifMetadata | null;
   proxyLat?: number;

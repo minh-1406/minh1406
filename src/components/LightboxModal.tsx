@@ -12,10 +12,12 @@ import {
   Info,
   Smartphone,
   FileSearch,
+  Loader2,
 } from 'lucide-react';
 import { format24hDateTime } from '../utils/storage';
 import { PhotoExifMetadata } from '../types';
 import { PhotoLocationMap } from './PhotoLocationMap';
+import { getCachedPhotoSync, isPhotoRef, resolvePhotoSrc } from '../utils/photoStore';
 
 export interface LightboxData {
   src: string;
@@ -41,13 +43,58 @@ interface LightboxModalProps {
 export const LightboxModal: React.FC<LightboxModalProps> = ({ src, onClose }) => {
   const [viewMode, setViewMode] = useState<'split' | 'photo' | 'map'>('split');
 
+  const rawImageSrc =
+    typeof src === 'string'
+      ? src
+      : src && typeof src === 'object'
+      ? src.src || ''
+      : '';
+
+  const [resolvedImageSrc, setResolvedImageSrc] = useState<string | null>(() =>
+    getCachedPhotoSync(rawImageSrc)
+  );
+  const [isLoadingPhoto, setIsLoadingPhoto] = useState<boolean>(() =>
+    Boolean(rawImageSrc && isPhotoRef(rawImageSrc) && !getCachedPhotoSync(rawImageSrc))
+  );
+
   useEffect(() => {
     setViewMode('split');
   }, [src]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!rawImageSrc) {
+      setResolvedImageSrc(null);
+      setIsLoadingPhoto(false);
+      return;
+    }
+    const immediate = getCachedPhotoSync(rawImageSrc);
+    if (immediate) {
+      setResolvedImageSrc(immediate);
+      setIsLoadingPhoto(false);
+      return;
+    }
+    if (!isPhotoRef(rawImageSrc)) {
+      setResolvedImageSrc(rawImageSrc);
+      setIsLoadingPhoto(false);
+      return;
+    }
+
+    setResolvedImageSrc(null);
+    setIsLoadingPhoto(true);
+    void resolvePhotoSrc(rawImageSrc).then((url) => {
+      if (cancelled) return;
+      setResolvedImageSrc(url);
+      setIsLoadingPhoto(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawImageSrc]);
+
   if (!src) return null;
 
-  let imageSrc = '';
+  let imageSrc = rawImageSrc;
   let captureTimeStr: string | undefined = undefined;
   let submitTimeStr: string | undefined = undefined;
   let titleStr: string | undefined = undefined;
@@ -214,11 +261,23 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ src, onClose }) =>
               {viewMode !== 'map' && (
                 <div className="flex flex-col gap-2">
                   <div className="relative flex items-center justify-center overflow-hidden rounded-xl bg-black/50 border border-white/10 min-h-[240px] max-h-[56vh]">
-                    <img
-                      src={imageSrc}
-                      alt="Minh chứng"
-                      className="max-w-full max-h-[54vh] object-contain rounded-lg shadow-2xl"
-                    />
+                    {isLoadingPhoto ? (
+                      <div className="flex flex-col items-center gap-2 py-12 text-emerald-200 text-xs font-semibold">
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                        <span>Đang tải ảnh minh chứng...</span>
+                      </div>
+                    ) : resolvedImageSrc ? (
+                      <img
+                        src={resolvedImageSrc}
+                        alt="Minh chứng"
+                        className="max-w-full max-h-[54vh] object-contain rounded-lg shadow-2xl"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-2 py-12 text-slate-300 text-xs">
+                        <ImageIcon className="w-6 h-6 opacity-60" />
+                        <span>Không tải được ảnh minh chứng lúc này.</span>
+                      </div>
+                    )}
                     {viewMode === 'photo' && (
                       <button
                         type="button"
@@ -261,12 +320,24 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ src, onClose }) =>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2.5">
-              <div className="relative flex items-center justify-center overflow-hidden max-h-[62vh] rounded-xl bg-black/50 border border-white/10">
-                <img
-                  src={imageSrc}
-                  alt="Minh chứng"
-                  className="max-w-[85vw] max-h-[60vh] object-contain rounded-lg shadow-2xl"
-                />
+              <div className="relative flex items-center justify-center overflow-hidden min-h-[220px] min-w-[260px] max-h-[62vh] rounded-xl bg-black/50 border border-white/10">
+                {isLoadingPhoto ? (
+                  <div className="flex flex-col items-center gap-2 py-12 px-8 text-emerald-200 text-xs font-semibold">
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                    <span>Đang tải ảnh minh chứng...</span>
+                  </div>
+                ) : resolvedImageSrc ? (
+                  <img
+                    src={resolvedImageSrc}
+                    alt="Minh chứng"
+                    className="max-w-[85vw] max-h-[60vh] object-contain rounded-lg shadow-2xl"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 py-12 px-8 text-slate-300 text-xs">
+                    <ImageIcon className="w-6 h-6 opacity-60" />
+                    <span>Không tải được ảnh minh chứng lúc này.</span>
+                  </div>
+                )}
               </div>
 
               {isProxyPhoto && !photoMeta && (

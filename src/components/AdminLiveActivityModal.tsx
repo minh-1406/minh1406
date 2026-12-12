@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   Clock,
@@ -28,6 +28,7 @@ import {
   getClassConfig,
   lopSlug,
 } from '../utils/storage';
+import { syncFromFirestore, syncTeacherClassContext } from '../utils/firestoreSync';
 
 interface AdminLiveActivityModalProps {
   isOpen: boolean;
@@ -63,6 +64,24 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
   const [filterClass, setFilterClass] = useState<string>(lockedClass || 'ALL');
   const [filterType, setFilterType] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [storageTick, setStorageTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const syncPromise = lockedClass
+      ? syncTeacherClassContext(lockedClass, false, { includeHistory: true })
+      : syncFromFirestore(false, { includeHistory: true });
+    void syncPromise.then(() => {
+      if (active) setStorageTick((t) => t + 1);
+    });
+    const onUpdate = () => setStorageTick((t) => t + 1);
+    window.addEventListener('app_storage_updated', onUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('app_storage_updated', onUpdate);
+    };
+  }, [isOpen, lockedClass]);
 
   // Extract all real-time activities across classes (or lockedClass for GVCN) from localStorage / Firestore cache
   const allActivities = useMemo(() => {
@@ -254,7 +273,7 @@ export const AdminLiveActivityModal: React.FC<AdminLiveActivityModalProps> = ({
 
     // Sort by timestamp descending (most recent first)
     return list.sort((a, b) => b.timestamp - a.timestamp);
-  }, [isOpen, classList, lockedClass]);
+  }, [isOpen, classList, lockedClass, storageTick]);
 
   // Filtered Activities
   const filteredActivities = useMemo(() => {

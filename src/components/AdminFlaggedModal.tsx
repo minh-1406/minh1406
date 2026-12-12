@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { X, AlertTriangle, Search, Clock, ShieldAlert } from 'lucide-react';
 import { DayData } from '../types';
 import {
@@ -11,6 +11,7 @@ import {
   isExtraSessionDateKey,
   analyzeExtraSessionCluster,
 } from '../utils/storage';
+import { syncFromFirestore } from '../utils/firestoreSync';
 
 interface AdminFlaggedModalProps {
   isOpen: boolean;
@@ -31,6 +32,22 @@ interface FlaggedRecord {
 }
 
 export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, onClose, classList }) => {
+  const [storageTick, setStorageTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void syncFromFirestore(false, { includeHistory: true }).then(() => {
+      if (active) setStorageTick((t) => t + 1);
+    });
+    const onUpdate = () => setStorageTick((t) => t + 1);
+    window.addEventListener('app_storage_updated', onUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('app_storage_updated', onUpdate);
+    };
+  }, [isOpen]);
+
   const flaggedRecords = useMemo(() => {
     if (!isOpen) return [];
     const flags: FlaggedRecord[] = [];
@@ -131,7 +148,7 @@ export const AdminFlaggedModal: React.FC<AdminFlaggedModalProps> = ({ isOpen, on
 
     // Sort by most recently updated
     return flags.sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [isOpen, classList]);
+  }, [isOpen, classList, storageTick]);
 
   if (!isOpen) return null;
 

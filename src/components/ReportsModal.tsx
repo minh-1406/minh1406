@@ -49,6 +49,8 @@ import {
   DetailedAbsenceRecord,
 } from '../types';
 import { Time24Input } from './Time24Input';
+import { ResolvedPhotoImg } from './ResolvedPhotoImg';
+import { resolvePhotosBatch } from '../utils/photoStore';
 
 interface ReportsModalProps {
   isOpen: boolean;
@@ -164,13 +166,13 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
         setStatusFilter(preset.statusFilter || 'all');
       }
 
-      // Pull fresh authoritative data from Cloud Firestore when opening ReportsModal
-      // so every computer & browser computes and exports the exact same numbers
+      // Pull authoritative historical data from Cloud Firestore on demand when opening ReportsModal
+      // (cached with TTL cooldown so reopening within a few minutes costs 0 extra Firestore reads)
       const refreshFromCloud = async () => {
         if (isAdmin) {
-          await syncFromFirestore(true);
+          await syncFromFirestore(false, { includeHistory: true });
         } else if (initialLop && initialLop !== 'ALL') {
-          await syncTeacherClassContext(initialLop, true);
+          await syncTeacherClassContext(initialLop, false, { includeHistory: true });
         }
         setClassList(getLopList());
       };
@@ -504,7 +506,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
   };
 
   // PDF Export
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     const schoolName = getSchoolName();
     const periodLabel = getReportModeLabel(reportMode, targetValue, activeFilter);
     const exportedAtText = formatExportTimestamp();
@@ -516,6 +518,32 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
       });
       return;
     }
+
+    // Show immediate loading placeholder in the newly opened print tab while separated photos hydrate
+    const allRefsToLoad: Array<string | null | undefined> = [];
+    detailedRecords.forEach((r) => {
+      if (r.proxyPhoto) allRefsToLoad.push(r.proxyPhoto);
+      if (r.excusePhoto) allRefsToLoad.push(r.excusePhoto);
+    });
+
+    if (allRefsToLoad.length > 0) {
+      printWindow.document.open();
+      printWindow.document.write(`
+        <!DOCTYPE html>
+        <html lang="vi">
+        <head><meta charset="utf-8"><title>Đang chuẩn bị báo cáo...</title></head>
+        <body style="font-family: 'Segoe UI', Arial, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 90vh; background: #FAF9F5; color: #1F3B32;">
+          <div style="text-align: center; padding: 24px 32px; border: 1.5px solid #D7DCCB; border-radius: 16px; background: #fff;">
+            <div style="font-size: 16px; font-weight: 800; margin-bottom: 6px;">Đang tải đầy đủ ảnh minh chứng cho báo cáo...</div>
+            <div style="font-size: 13px; color: #5B6A61;">Vui lòng chờ trong giây lát, cửa sổ in sẽ tự động hiển thị ngay khi tải xong.</div>
+          </div>
+        </body>
+        </html>
+      `);
+      printWindow.document.close();
+    }
+
+    const resolvedPhotoMap = await resolvePhotosBatch(allRefsToLoad);
 
     const showSummaryTable = statusFilter === 'all';
     const reportMainHeading = getStatusTitleLabel();
@@ -541,6 +569,8 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 : r.lastUpdatedByTeacherAt
                 ? format24hDateTime(r.lastUpdatedByTeacherAt)
                 : '';
+              const resolvedProxySrc = r.proxyPhoto ? resolvedPhotoMap.get(r.proxyPhoto) || '' : '';
+              const resolvedExcuseSrc = r.excusePhoto ? resolvedPhotoMap.get(r.excusePhoto) || '' : '';
 
               return `
               <div class="absence-card">
@@ -576,7 +606,11 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                     r.proxyPhoto
                       ? `<div class="photo-container">
                           <div class="photo-caption">📸 Ảnh chụp điểm danh hộ (BCS)</div>
-                          <img src="${r.proxyPhoto}" class="photo" />
+                          ${
+                            resolvedProxySrc
+                              ? `<img src="${resolvedProxySrc}" class="photo" />`
+                              : '<span class="no-photo">Chưa tải được ảnh từ máy chủ</span>'
+                          }
                         </div>`
                       : ''
                   }
@@ -584,7 +618,11 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                     r.excusePhoto
                       ? `<div class="photo-container">
                           <div class="photo-caption">📄 Ảnh chụp đơn xin phép</div>
-                          <img src="${r.excusePhoto}" class="photo" />
+                          ${
+                            resolvedExcuseSrc
+                              ? `<img src="${resolvedExcuseSrc}" class="photo" />`
+                              : '<span class="no-photo">Chưa tải được ảnh từ máy chủ</span>'
+                          }
                         </div>`
                       : ''
                   }
@@ -1234,10 +1272,10 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 <div className="text-[10px] font-extrabold text-indigo-900 mb-1">
                   📸 Ảnh chụp điểm danh hộ (BCS)
                 </div>
-                <img
+                <ResolvedPhotoImg
                   src={r.proxyPhoto}
                   alt="Ảnh điểm danh hộ"
-                  className="max-h-28 mx-auto rounded object-contain border border-[#D7DCCB]"
+                  className="max-h-28 min-h-[48px] mx-auto rounded object-contain border border-[#D7DCCB]"
                 />
               </div>
             )}
@@ -1246,10 +1284,10 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 <div className="text-[10px] font-extrabold text-amber-900 mb-1">
                   📄 Ảnh chụp đơn xin phép
                 </div>
-                <img
+                <ResolvedPhotoImg
                   src={r.excusePhoto}
                   alt="Ảnh đơn xin phép"
-                  className="max-h-28 mx-auto rounded object-contain border border-[#D7DCCB]"
+                  className="max-h-28 min-h-[48px] mx-auto rounded object-contain border border-[#D7DCCB]"
                 />
               </div>
             )}

@@ -82,6 +82,7 @@ import {
 import systemLogoImg from '../assets/images/app-logo.jpg';
 import {
   syncFromFirestore,
+  syncSchoolDateData,
   syncSaveMasterPin,
   syncSaveMaxLateDays,
   syncSaveRoster,
@@ -788,10 +789,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setTick((t) => t + 1);
   };
 
-  // Manual force-sync from Firestore
+  // Manual force-sync from Firestore (scoped to selectedDate to save read quota)
   const handleManualSync = async () => {
     setIsSyncing(true);
-    await syncFromFirestore(true);
+    await syncFromFirestore(true, { targetDate: selectedDate });
     refreshData();
     setTimeout(() => {
       setIsSyncing(false);
@@ -801,6 +802,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Real-time synchronization lifecycle (App.tsx already manages subscribeAllSchoolData for unlocked Admin/Union)
   useEffect(() => {
     refreshData();
+
+    // When BGH/Đoàn trường picks a past date, fetch only that date's docs on demand
+    if (selectedDate && selectedDate !== localDateKey()) {
+      void syncSchoolDateData(selectedDate).then(() => {
+        refreshData();
+      });
+    }
 
     // React to local storage updates (triggered by App.tsx real-time Firestore listeners or same-browser tabs)
     const handleStorageUpdate = () => {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   FileText,
@@ -22,6 +22,7 @@ import {
   getDaysDiffFromToday,
   format24hDateTime,
 } from '../utils/storage';
+import { syncFromFirestore } from '../utils/firestoreSync';
 
 interface AdminExcuseAuditModalProps {
   isOpen: boolean;
@@ -56,6 +57,21 @@ export const AdminExcuseAuditModal: React.FC<AdminExcuseAuditModalProps> = ({
   const [filterClass, setFilterClass] = useState<string>('ALL');
   const [filterStatus, setFilterStatus] = useState<string>('ALL'); // ALL, pending, approved, rejected, late_only
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [storageTick, setStorageTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void syncFromFirestore(false, { includeHistory: true }).then(() => {
+      if (active) setStorageTick((t) => t + 1);
+    });
+    const onUpdate = () => setStorageTick((t) => t + 1);
+    window.addEventListener('app_storage_updated', onUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('app_storage_updated', onUpdate);
+    };
+  }, [isOpen]);
 
   const maxLateDays = getMaxLateDays();
 
@@ -125,7 +141,7 @@ export const AdminExcuseAuditModal: React.FC<AdminExcuseAuditModalProps> = ({
       const timeB = b.lastUpdatedByTeacherAt || b.submittedAt || 0;
       return timeB - timeA;
     });
-  }, [isOpen, classList]);
+  }, [isOpen, classList, storageTick]);
 
   // Filtered records
   const filteredRecords = useMemo(() => {

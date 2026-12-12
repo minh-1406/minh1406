@@ -413,12 +413,14 @@ export function getSchoolId(): string {
     }
   }
 
-  // 4. Only use saved active school slug when launched as a standalone Home Screen PWA at /
+  // 4. Restore saved active school slug when launched as a standalone Home Screen PWA at /
+  //    OR when opening a legacy portal/class link (?role=student&lop=10A1) that omitted /s/<schoolId>
+  const hasPortalQuery = Boolean(params.get('role')?.trim() || params.get('lop')?.trim());
   const isStandalone =
     (typeof window.matchMedia === 'function' &&
       window.matchMedia('(display-mode: standalone)').matches) ||
     Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
-  if (isStandalone) {
+  if (isStandalone || hasPortalQuery) {
     const savedSlug = getSavedActiveSchoolSlug();
     if (savedSlug && savedSlug !== 'default') {
       return savedSlug;
@@ -433,7 +435,18 @@ interface InitialSchoolBrandingPayload {
   displayName?: string;
   hasCustomLogo?: boolean;
   logoUrl?: string;
+  fallbackLogoUrl?: string;
   version?: string;
+}
+
+const memorySchoolLogoById = new Map<string, string>();
+
+export function getSchoolFallbackLogoUrl(rawSchoolId?: string): string {
+  const slug = toSchoolSlug(rawSchoolId || getSchoolId());
+  if (slug === 'truong_thpt_phan_dang_luu' || slug === 'thpt_phan_dang_luu') {
+    return '/pdl-logo.png';
+  }
+  return '';
 }
 
 function getServerInjectedBranding(): InitialSchoolBrandingPayload | null {
@@ -473,13 +486,19 @@ export function setSchoolDisplayName(name: string): boolean {
 
 export function getSchoolLogo(): string {
   if (typeof window === 'undefined') return '';
-  if (getSchoolId() === 'default') return '';
-  return sGet<string>(SCHOOL_LOGO_KEY, '') || '';
+  const schoolId = getSchoolId();
+  if (schoolId === 'default') return '';
+  const stored = sGet<string>(SCHOOL_LOGO_KEY, '') || '';
+  if (stored) {
+    memorySchoolLogoById.set(schoolId, stored);
+    return stored;
+  }
+  return memorySchoolLogoById.get(schoolId) || '';
 }
 
 /**
  * Display-ready custom school logo: returns stored data URL if synced locally,
- * or falls back to the server-injected HTTPS PNG URL.
+ * or falls back seamlessly to the server-injected HTTPS PNG URL / bundled school logo / live school icon endpoint.
  */
 export function getDisplaySchoolLogo(): string {
   if (typeof window === 'undefined') return '';
@@ -488,17 +507,42 @@ export function getDisplaySchoolLogo(): string {
   const stored = getSchoolLogo();
   if (stored) return stored;
   const serverBranding = getServerInjectedBranding();
-  if (serverBranding?.hasCustomLogo && serverBranding.logoUrl) {
-    return serverBranding.logoUrl;
+  if (serverBranding) {
+    if (serverBranding.hasCustomLogo && serverBranding.logoUrl) {
+      return serverBranding.logoUrl;
+    }
+    if (serverBranding.fallbackLogoUrl) {
+      return serverBranding.fallbackLogoUrl;
+    }
+    if (serverBranding.hasCustomLogo === false) {
+      return '';
+    }
   }
-  if (schoolId === 'truong_thpt_phan_dang_luu' || schoolId === 'thpt_phan_dang_luu') {
-    return '/pdl-logo.png';
+  const bundled = getSchoolFallbackLogoUrl(schoolId);
+  if (bundled) {
+    return bundled;
+  }
+  if (sGet<string>('security:schoolLogoVersion', '') !== 'empty') {
+    return `/api/school-icon/${encodeURIComponent(schoolId)}/192.png`;
   }
   return '';
 }
 
 export function setSchoolLogo(logoDataUrl: string): boolean {
-  return sSet(SCHOOL_LOGO_KEY, (logoDataUrl || '').trim());
+  const clean = (logoDataUrl || '').trim();
+  const schoolId = getSchoolId();
+  if (schoolId && schoolId !== 'default') {
+    if (clean) {
+      memorySchoolLogoById.set(schoolId, clean);
+    } else {
+      memorySchoolLogoById.delete(schoolId);
+    }
+  }
+  const ok = sSet(SCHOOL_LOGO_KEY, clean);
+  if (!ok && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('app_storage_updated', { detail: { key: SCHOOL_LOGO_KEY } }));
+  }
+  return ok;
 }
 
 export function sGet<T>(key: string, defaultValue: T): T {

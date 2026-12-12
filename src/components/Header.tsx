@@ -9,7 +9,12 @@ import {
   QrCode,
 } from 'lucide-react';
 import { UserRole } from '../types';
-import { getSchoolId, getSchoolName, getDisplaySchoolLogo } from '../utils/storage';
+import {
+  getSchoolId,
+  getSchoolName,
+  getDisplaySchoolLogo,
+  getSchoolFallbackLogoUrl,
+} from '../utils/storage';
 import { applySchoolBrandingToDocument } from '../utils/schoolBranding';
 import { PWAInstallButton } from './PWAInstallButton';
 import logoImg from '../assets/images/app-logo.jpg';
@@ -49,6 +54,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [schoolName, setSchoolName] = useState<string>(getSchoolName());
   const [schoolLogo, setSchoolLogo] = useState<string>(getDisplaySchoolLogo());
   const [logoLoadFailed, setLogoLoadFailed] = useState<boolean>(false);
+  const [fallbackLogoOverride, setFallbackLogoOverride] = useState<string>('');
+  const [logoRetryCount, setLogoRetryCount] = useState<number>(0);
   const [awaitingSchoolLogoSync, setAwaitingSchoolLogoSync] = useState<boolean>(
     () => getSchoolId() !== 'default' && !getDisplaySchoolLogo()
   );
@@ -63,7 +70,11 @@ export const Header: React.FC<HeaderProps> = ({
       setSchoolId(currentId);
       setSchoolName(currentName);
       setSchoolLogo((prev) => {
-        if (prev !== currentLogo) setLogoLoadFailed(false);
+        if (prev !== currentLogo) {
+          setLogoLoadFailed(false);
+          setFallbackLogoOverride('');
+          setLogoRetryCount(0);
+        }
         return currentLogo;
       });
       if (currentId === 'default' || currentLogo) {
@@ -85,7 +96,7 @@ export const Header: React.FC<HeaderProps> = ({
       setAwaitingSchoolLogoSync(true);
       fallbackTimer = setTimeout(() => {
         setAwaitingSchoolLogoSync(false);
-      }, 1500);
+      }, 4500);
     }
 
     window.addEventListener('app_storage_updated', syncHeaderSchool);
@@ -100,7 +111,23 @@ export const Header: React.FC<HeaderProps> = ({
   const hasSchool = Boolean(
     (schoolId && schoolId !== 'default') || (schoolName && schoolName !== 'DEFAULT')
   );
-  const resolvedLogoSrc = !logoLoadFailed && schoolLogo ? schoolLogo : '';
+  const resolvedLogoSrc = !logoLoadFailed ? fallbackLogoOverride || schoolLogo || '' : '';
+
+  const handleSchoolLogoError = () => {
+    const activeSrc = fallbackLogoOverride || schoolLogo || '';
+    const bundledFallback = getSchoolFallbackLogoUrl(schoolId);
+    if (bundledFallback && activeSrc !== bundledFallback) {
+      setFallbackLogoOverride(bundledFallback);
+      return;
+    }
+    if (logoRetryCount === 0 && schoolLogo && schoolLogo.startsWith('/api/school-icon/')) {
+      setLogoRetryCount(1);
+      const sep = schoolLogo.includes('?') ? '&' : '?';
+      setFallbackLogoOverride(`${schoolLogo}${sep}_r=${Date.now()}`);
+      return;
+    }
+    setLogoLoadFailed(true);
+  };
 
   const getRoleBadgeLabel = (r: UserRole) => {
     const classSuffix = lockedLop ? ` • Lớp ${currentLop || lockedLop}` : '';
@@ -132,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({
               src={resolvedLogoSrc}
               alt={hasSchool ? `Logo ${schoolName}` : 'Logo Hệ Thống'}
               className="h-12 sm:h-14 w-auto max-w-[140px] object-contain drop-shadow-xs"
-              onError={() => setLogoLoadFailed(true)}
+              onError={handleSchoolLogoError}
             />
           ) : awaitingSchoolLogoSync ? (
             <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[#E1EEE8] text-[#1F3B32] animate-pulse">

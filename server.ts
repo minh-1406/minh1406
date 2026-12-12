@@ -8,6 +8,7 @@ import {
   VALID_ROLES,
   toSchoolSlug,
   extractSchoolParamsFromUrl,
+  extractSchoolFromCookieHeader,
   invalidateSchoolMetaCache,
   fetchSchoolBrandingMeta,
   getDefaultIconPath,
@@ -21,6 +22,37 @@ const __dirname = path.dirname(__filename);
 
 const isProd = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT || 3000);
+
+function getRequestOrigin(req: Request): string {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = forwardedProto || req.protocol || 'https';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return host ? `${proto}://${host}` : '';
+}
+
+function resolveEffectiveSchoolParams(req: Request): {
+  schoolId: string;
+  role: string;
+  lop: string;
+} {
+  const fromUrl = extractSchoolParamsFromUrl(req.originalUrl);
+  if (fromUrl.schoolId && fromUrl.schoolId !== 'default') {
+    return fromUrl;
+  }
+  // If a legacy portal/class link (?role=student&lop=10A1) omits /s/<schoolId>,
+  // restore the user's active school from cookie so it still serves the school's logo & manifest.
+  if (fromUrl.role || fromUrl.lop) {
+    const cookieSchool = extractSchoolFromCookieHeader(req.headers.cookie || '');
+    if (cookieSchool) {
+      return {
+        schoolId: cookieSchool,
+        role: fromUrl.role,
+        lop: fromUrl.lop,
+      };
+    }
+  }
+  return fromUrl;
+}
 
 async function startServer() {
   const app = express();
@@ -77,10 +109,16 @@ async function startServer() {
   app.get(
     ['/school-manifest.webmanifest', '/api/school-manifest.webmanifest'],
     async (req: Request, res: Response) => {
-      const rawSchool = String(req.query.school || '');
-      const rawRole = String(req.query.role || '').trim().toLowerCase();
+      const fromReferer = req.get('referer')
+        ? extractSchoolParamsFromUrl(req.get('referer')!)
+        : { schoolId: 'default', role: '', lop: '' };
+      const rawSchool =
+        String(req.query.school || '').trim() ||
+        (fromReferer.schoolId !== 'default' ? fromReferer.schoolId : '') ||
+        extractSchoolFromCookieHeader(req.headers.cookie || '');
+      const rawRole = String(req.query.role || fromReferer.role || '').trim().toLowerCase();
       const role = VALID_ROLES.has(rawRole) ? rawRole : '';
-      const lop = String(req.query.lop || '').trim().slice(0, 40);
+      const lop = String(req.query.lop || fromReferer.lop || '').trim().slice(0, 40);
 
       const meta = await fetchSchoolBrandingMeta(rawSchool || 'default');
       const manifest = buildSchoolManifestJson(meta, role, lop);
@@ -91,15 +129,22 @@ async function startServer() {
     }
   );
 
-  // Also upgrade /manifest.webmanifest dynamically if requested from a school page (via query or Referer)
+  // Also upgrade /manifest.webmanifest dynamically if requested from a school page (via query, Referer, or cookie)
   app.get('/manifest.webmanifest', async (req: Request, res: Response, next) => {
     const fromQuery = extractSchoolParamsFromUrl(req.originalUrl);
     const fromReferer = req.get('referer')
       ? extractSchoolParamsFromUrl(req.get('referer')!)
       : { schoolId: 'default', role: '', lop: '' };
+    const cookieSchool = extractSchoolFromCookieHeader(req.headers.cookie || '');
 
     const schoolId =
-      fromQuery.schoolId !== 'default' ? fromQuery.schoolId : fromReferer.schoolId;
+      fromQuery.schoolId !== 'default'
+        ? fromQuery.schoolId
+        : fromReferer.schoolId !== 'default'
+        ? fromReferer.schoolId
+        : fromQuery.role || fromQuery.lop || fromReferer.role || fromReferer.lop
+        ? cookieSchool
+        : '';
     const role = fromQuery.role || fromReferer.role;
     const lop = fromQuery.lop || fromReferer.lop;
 
@@ -107,7 +152,7 @@ async function startServer() {
       const meta = await fetchSchoolBrandingMeta(schoolId);
       const manifest = buildSchoolManifestJson(meta, role, lop);
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.send(JSON.stringify(manifest));
       return;
     }
@@ -162,10 +207,10 @@ async function startServer() {
         let template = fs.readFileSync(templatePath, 'utf-8');
         template = await vite.transformIndexHtml(url, template);
 
-        const { schoolId, role, lop } = extractSchoolParamsFromUrl(url);
+        const { schoolId, role, lop } = resolveEffectiveSchoolParams(req);
         if (schoolId !== 'default') {
           const meta = await fetchSchoolBrandingMeta(schoolId);
-          template = injectSchoolMetaIntoHtml(template, meta, role, lop);
+          template = injectSchoolMetaIntoHtml(template, meta, role, lop, getRequestOrigin(req));
         }
 
         res
@@ -215,10 +260,10 @@ async function startServer() {
           return;
         }
         let html = fs.readFileSync(indexHtmlPath, 'utf-8');
-        const { schoolId, role, lop } = extractSchoolParamsFromUrl(req.originalUrl);
+        const { schoolId, role, lop } = resolveEffectiveSchoolParams(req);
         if (schoolId !== 'default') {
           const meta = await fetchSchoolBrandingMeta(schoolId);
-          html = injectSchoolMetaIntoHtml(html, meta, role, lop);
+          html = injectSchoolMetaIntoHtml(html, meta, role, lop, getRequestOrigin(req));
         }
         res
           .status(200)

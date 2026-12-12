@@ -633,6 +633,7 @@ export async function verifyPhotoExifDateSafe(
  */
 export function getPhotoFingerprint(base64Str: string | null | undefined): string {
   if (!base64Str) return '';
+  if (String(base64Str).startsWith('photo-ref://')) return '';
   const clean = String(base64Str).replace(/^data:image\/\w+;base64,/, '').trim();
   if (!clean) return '';
   const len = clean.length;
@@ -666,8 +667,8 @@ export function checkDuplicatePhotoInClass(
   for (const [sId, rec] of Object.entries(dayData.records)) {
     if (sId.trim().toLowerCase() === cleanTargetId) continue;
 
-    const proxyFp = getPhotoFingerprint(rec.proxyPhoto);
-    const excuseFp = getPhotoFingerprint(rec.excusePhoto);
+    const proxyFp = rec.proxyPhotoFingerprint || getPhotoFingerprint(rec.proxyPhoto);
+    const excuseFp = rec.excusePhotoFingerprint || getPhotoFingerprint(rec.excusePhoto);
     const rawProxyFp = rec.proxyPhotoRawFingerprint || '';
 
     if (

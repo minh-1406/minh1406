@@ -183,8 +183,12 @@ export async function applySchoolBrandingToDocument(params: {
         }`
       );
 
+  const serverExplicitlyNoLogo =
+    Boolean(ssrMatchesActiveSchool && serverBranding?.hasCustomLogo === false) && !hasCustomLogo;
+  const shouldUseSchoolIconEndpoint = hasSchool && !serverExplicitlyNoLogo;
+
   const signature = `${schoolId}|${displaySchoolName}|${versionTag}|${roleParam}|${lopParam}|${
-    isDirectLocalLogo ? 'local-fav' : ssrLogoStillValid ? 'ssr' : 'dyn'
+    isDirectLocalLogo ? 'local-fav' : ssrLogoStillValid ? 'ssr' : shouldUseSchoolIconEndpoint ? 'dyn-school' : 'dyn'
   }`;
   if (signature === lastAppliedSignature) return;
   lastAppliedSignature = signature;
@@ -204,7 +208,7 @@ export async function applySchoolBrandingToDocument(params: {
     if (isDirectLocalLogo) {
       upsertHeadLink('icon', trimmedLogo, { type: inferImageMimeType(trimmedLogo) });
     } else if (!ssrLogoStillValid) {
-      const faviconHref = hasCustomLogo
+      const faviconHref = shouldUseSchoolIconEndpoint
         ? `/api/school-icon/${encodedSchool}/192.png${vQs}`
         : '/pwa-192x192.png';
       upsertHeadLink('icon', faviconHref, { type: 'image/png', sizes: '192x192' });
@@ -215,10 +219,10 @@ export async function applySchoolBrandingToDocument(params: {
       return;
     }
 
-    const appleTouchHref = hasCustomLogo
+    const appleTouchHref = shouldUseSchoolIconEndpoint
       ? `/api/school-icon/${encodedSchool}/180.png${vQs}`
       : '/apple-touch-icon.png';
-    const ogImageHref = hasCustomLogo
+    const ogImageHref = shouldUseSchoolIconEndpoint
       ? `/api/school-icon/${encodedSchool}/512.png${vQs}`
       : '/pwa-512x512.png';
 

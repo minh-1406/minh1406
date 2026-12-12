@@ -66,6 +66,7 @@ import {
   syncCommitStudentDeviceBinding,
   DeviceVerifyResult,
 } from '../utils/firestoreSync';
+import { ResolvedPhotoImg } from './ResolvedPhotoImg';
 import {
   getSafePhotoCaptureTime,
   verifyPhotoExifDateSafe,
@@ -2943,7 +2944,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
                     {/* Hiển thị ảnh minh chứng hoặc nút Bổ sung ảnh nếu đang nợ đơn */}
                     {hasPhoto ? (
                       <div className="flex items-center gap-3 bg-[#E1EEE8]/40 p-2 rounded-lg border border-[#3E7C6B]/20">
-                        <img
+                        <ResolvedPhotoImg
                           src={req.excusePhoto}
                           alt="Ảnh đơn"
                           className="w-12 h-12 object-cover rounded-md border border-[#3E7C6B] shrink-0"

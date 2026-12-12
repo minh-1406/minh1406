@@ -60,22 +60,25 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,ico,png,jpg,svg,woff,woff2}'],
           runtimeCaching: [
             {
-              urlPattern: /^\/(?:school-manifest|manifest)\.webmanifest/i,
+              urlPattern: ({ url }) =>
+                url.pathname === '/school-manifest.webmanifest' ||
+                url.pathname === '/api/school-manifest.webmanifest' ||
+                url.pathname === '/manifest.webmanifest',
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\//i,
+              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
             },
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'school-pages-cache-v3',
-                networkTimeoutSeconds: 6,
+                cacheName: 'school-pages-cache-v4',
+                networkTimeoutSeconds: 10,
                 expiration: {
                   maxEntries: 25,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                  maxAgeSeconds: 60 * 60 * 6,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

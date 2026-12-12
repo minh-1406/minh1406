@@ -132,8 +132,10 @@ export default function App() {
     try {
       const url = new URL(window.location.href);
       const querySchool = url.searchParams.get('school');
-      if (querySchool) {
-        const activeId = getSchoolId();
+      const activeId = getSchoolId();
+      const missingSchoolPath =
+        activeId !== 'default' && !/^\/s\/[^/]+/i.test(url.pathname);
+      if (querySchool || missingSchoolPath) {
         const nextUrl = buildSchoolUrl(activeId, {
           role: url.searchParams.get('role') || undefined,
           lop: url.searchParams.get('lop') || undefined,

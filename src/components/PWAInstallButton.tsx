@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Smartphone, X, Share, MoreVertical, Download, CheckCircle2, RefreshCw, ExternalLink } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getShortSchoolHomeLabel } from '../utils/schoolBranding';
-import { getSchoolId, buildSchoolUrl } from '../utils/storage';
+import { getSchoolId, buildSchoolUrl, getSchoolFallbackLogoUrl } from '../utils/storage';
 import { UserRole } from '../types';
 import defaultLogoImg from '../assets/images/app-logo.jpg';
 
@@ -46,8 +46,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   }
 
   const hasCustomSchool = Boolean(schoolName && schoolName !== 'DEFAULT');
-  const hasCustomSchoolLogo = Boolean(schoolLogo && schoolLogo.trim());
-  const iconPreviewSrc = hasCustomSchoolLogo ? schoolLogo : defaultLogoImg;
+  const currentSchoolIdForFallback = typeof window !== 'undefined' ? getSchoolId() : 'default';
+  const fallbackSchoolLogo = getSchoolFallbackLogoUrl(currentSchoolIdForFallback);
+  const effectiveSchoolLogo = (schoolLogo && schoolLogo.trim()) || fallbackSchoolLogo;
+  const hasCustomSchoolLogo = Boolean(effectiveSchoolLogo);
+  const iconPreviewSrc = hasCustomSchoolLogo ? effectiveSchoolLogo : defaultLogoImg;
   const shortLabel = getShortSchoolHomeLabel(schoolName);
   const currentAddressPath =
     typeof window !== 'undefined'
@@ -175,6 +178,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   className={`h-16 w-auto max-w-[140px] object-contain drop-shadow-md ${
                     hasCustomSchoolLogo ? '' : 'rounded-xl'
                   }`}
+                  onError={(e) => {
+                    const el = e.currentTarget;
+                    if (fallbackSchoolLogo && !el.dataset.fb) {
+                      el.dataset.fb = '1';
+                      el.src = fallbackSchoolLogo;
+                    } else if (!el.dataset.sysFb) {
+                      el.dataset.sysFb = '1';
+                      el.src = defaultLogoImg;
+                    }
+                  }}
                 />
               </div>
               <div className="text-xs font-bold text-white tracking-tight">

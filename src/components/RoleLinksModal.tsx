@@ -152,11 +152,24 @@ export const RoleLinksModal: React.FC<RoleLinksModalProps> = ({
   const [isExportingPng, setIsExportingPng] = useState<boolean>(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
-  const schoolId = getSchoolId();
-  const schoolName = getSchoolName();
-  const displaySchoolLogo = getDisplaySchoolLogo();
+  const [brandingTick, setBrandingTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onUpdate = () => setBrandingTick((t) => t + 1);
+    window.addEventListener('app_storage_updated', onUpdate);
+    window.addEventListener('storage', onUpdate);
+    return () => {
+      window.removeEventListener('app_storage_updated', onUpdate);
+      window.removeEventListener('storage', onUpdate);
+    };
+  }, [isOpen]);
+
+  const schoolId = useMemo(() => getSchoolId(), [brandingTick, isOpen]);
+  const schoolName = useMemo(() => getSchoolName(), [brandingTick, isOpen]);
+  const displaySchoolLogo = useMemo(() => getDisplaySchoolLogo(), [brandingTick, isOpen]);
   const hasCustomSchoolLogo = Boolean(displaySchoolLogo);
-  const classes = getLopList();
+  const classes = useMemo(() => getLopList(), [brandingTick, isOpen]);
 
   const buildRoleUrl = (targetRole: UserRole, lop?: string) => {
     const cleanLop = (lop || '').trim();

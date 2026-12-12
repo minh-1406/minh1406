@@ -3,6 +3,7 @@ import {
   getFirestore as getFirestoreFull,
   initializeFirestore as initializeFirestoreFull,
   enableNetwork,
+  setLogLevel as setFullLogLevel,
   type Firestore,
   type FirestoreSettings,
 } from 'firebase/firestore';
@@ -11,9 +12,19 @@ import {
   initializeFirestore as initializeFirestoreLite,
   doc as liteDoc,
   getDoc as liteGetDoc,
+  setLogLevel as setLiteLogLevel,
   type Firestore as FirestoreLite,
 } from 'firebase/firestore/lite';
 import firebaseConfig from '../../firebase-applet-config.json';
+
+// Suppress noisy internal SDK console.error spam (e.g. "RPC_ERROR HTTP error has no status"
+// when CORS/429/network drops occur); all errors are handled explicitly in our sync layer.
+try {
+  setFullLogLevel('silent');
+  setLiteLogLevel('silent');
+} catch {
+  // Ignore if SDK log level cannot be set
+}
 
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApps()[0];
 const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
@@ -55,6 +66,16 @@ export const db = createFirestoreRealtimeDb();
 let inFlightConnTest: Promise<boolean> | null = null;
 let watchProbeCache: { ok: boolean; checkedAt: number } | null = null;
 let inFlightWatchProbe: Promise<boolean> | null = null;
+let sharedQuotaCooldownUntil = 0;
+
+export function markFirestoreQuotaCooldown(durationMs = 120_000): void {
+  sharedQuotaCooldownUntil = Math.max(sharedQuotaCooldownUntil, Date.now() + durationMs);
+  watchProbeCache = { ok: false, checkedAt: Date.now() };
+}
+
+export function getFirestoreQuotaCooldownUntil(): number {
+  return sharedQuotaCooldownUntil;
+}
 
 export function resetWatchProbeCache(): void {
   watchProbeCache = null;
@@ -62,6 +83,9 @@ export function resetWatchProbeCache(): void {
 
 export async function testFirestoreConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (Date.now() < sharedQuotaCooldownUntil) {
     return false;
   }
   if (inFlightConnTest) return inFlightConnTest;
@@ -75,9 +99,20 @@ export async function testFirestoreConnection(): Promise<boolean> {
       await Promise.race([liteGetDoc(liteDoc(dbLite, 'test', 'connection')), timeoutPromise]);
       return true;
     } catch (error) {
+      const code = (error as { code?: string })?.code || '';
       const msg = error instanceof Error ? error.message : String(error || '');
       if (
-        /offline|unavailable|could not reach|timed out|failed to fetch|networkerror|load failed|request failed with error/i.test(
+        code === 'resource-exhausted' ||
+        /quota limit exceeded|quota exceeded|resource-exhausted|429/i.test(msg)
+      ) {
+        markFirestoreQuotaCooldown(120_000);
+        console.warn('[Firestore] Daily free quota reached — operating from local cache.');
+        return false;
+      }
+      if (
+        code === 'unavailable' ||
+        code === 'unknown' ||
+        /offline|unavailable|could not reach|timed out|failed to fetch|networkerror|load failed|request failed with error|http error has no status|rpc_error/i.test(
           msg
         )
       ) {
@@ -104,9 +139,12 @@ export async function probeWatchStreamSupport(timeoutMs = 3500): Promise<boolean
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
+  if (Date.now() < sharedQuotaCooldownUntil) {
+    return false;
+  }
 
   const now = Date.now();
-  if (watchProbeCache && now - watchProbeCache.checkedAt < 60_000) {
+  if (watchProbeCache && now - watchProbeCache.checkedAt < 180_000) {
     return watchProbeCache.ok;
   }
   if (inFlightWatchProbe) return inFlightWatchProbe;
@@ -131,6 +169,11 @@ export async function probeWatchStreamSupport(timeoutMs = 3500): Promise<boolean
         body: 'count=0',
         signal: controller.signal,
       });
+
+      if (r1.status === 429) {
+        markFirestoreQuotaCooldown(120_000);
+        return false;
+      }
 
       const gsessionid = r1.headers.get('x-http-session-id') || '';
       const text1 = await r1.text();
@@ -175,6 +218,11 @@ export async function probeWatchStreamSupport(timeoutMs = 3500): Promise<boolean
         }),
       ]);
       await Promise.all([rPost.text(), rGet.text()]);
+
+      if (rPost.status === 429 || rGet.status === 429) {
+        markFirestoreQuotaCooldown(120_000);
+        return false;
+      }
 
       const termUrl = `${baseUrl}?database=${encodeURIComponent(
         dbPath

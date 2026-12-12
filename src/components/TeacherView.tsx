@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import { getSafePhotoCaptureTime, checkDuplicatePhotoInClass } from '../utils/exifHelper';
 import { Time24Input } from './Time24Input';
+import { ResolvedPhotoImg } from './ResolvedPhotoImg';
+import { resolvePhotosBatch } from '../utils/photoStore';
 import {
   Student,
   ClassConfig,
@@ -749,7 +751,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   };
 
   // Export PDF / Print report
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     if (!selectedLop || roster.length === 0) {
       showFeedback('Không có dữ liệu học sinh để in báo cáo.', 'error');
       return;
@@ -786,6 +788,32 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
       showFeedback('Trình duyệt đã chặn cửa sổ bật lên. Vui lòng cho phép popup để in.', 'error');
       return;
     }
+
+    const photoRefsToLoad: Array<string | null | undefined> = [];
+    roster.forEach((student) => {
+      const r = dayData.records[student.id];
+      if (r?.proxyPhoto) photoRefsToLoad.push(r.proxyPhoto);
+      if (r?.excusePhoto) photoRefsToLoad.push(r.excusePhoto);
+    });
+
+    if (photoRefsToLoad.length > 0) {
+      printWindow.document.open();
+      printWindow.document.write(`
+        <!DOCTYPE html>
+        <html lang="vi">
+        <head><meta charset="utf-8"><title>Đang chuẩn bị báo cáo...</title></head>
+        <body style="font-family: 'Segoe UI', Arial, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 90vh; background: #FAF9F5; color: #1F3B32;">
+          <div style="text-align: center; padding: 24px 32px; border: 1.5px solid #D7DCCB; border-radius: 16px; background: #fff;">
+            <div style="font-size: 16px; font-weight: 800; margin-bottom: 6px;">Đang tải đầy đủ ảnh minh chứng cho báo cáo lớp ${selectedLop}...</div>
+            <div style="font-size: 13px; color: #5B6A61;">Vui lòng chờ trong giây lát.</div>
+          </div>
+        </body>
+        </html>
+      `);
+      printWindow.document.close();
+    }
+
+    const resolvedPhotoMap = await resolvePhotosBatch(photoRefsToLoad);
 
     const now = new Date();
     const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -981,12 +1009,23 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                   rec?.lastUpdatedAction ||
                   (isProxy ? 'BCS điểm danh hộ' : rec?.checkinSource === 'gps' ? 'GPS' : '—');
 
+                const resolvedProxySrc = rec?.proxyPhoto ? resolvedPhotoMap.get(rec.proxyPhoto) || '' : '';
+                const resolvedExcuseSrc = rec?.excusePhoto ? resolvedPhotoMap.get(rec.excusePhoto) || '' : '';
+
                 const photosHtml = [
                   rec?.proxyPhoto
-                    ? `<div><div style="font-size:9.5px;font-weight:bold;color:#3730a3;">📸 Ảnh ĐD hộ:</div><img src="${rec.proxyPhoto}" class="thumb-img" /></div>`
+                    ? `<div><div style="font-size:9.5px;font-weight:bold;color:#3730a3;">📸 Ảnh ĐD hộ:</div>${
+                        resolvedProxySrc
+                          ? `<img src="${resolvedProxySrc}" class="thumb-img" />`
+                          : '<div style="font-size:9.5px;color:#888;">(Chưa tải được ảnh)</div>'
+                      }</div>`
                     : '',
                   rec?.excusePhoto
-                    ? `<div style="margin-top:4px;"><div style="font-size:9.5px;font-weight:bold;color:#b45309;">📄 Ảnh đơn phép:</div><img src="${rec.excusePhoto}" class="thumb-img" /></div>`
+                    ? `<div style="margin-top:4px;"><div style="font-size:9.5px;font-weight:bold;color:#b45309;">📄 Ảnh đơn phép:</div>${
+                        resolvedExcuseSrc
+                          ? `<img src="${resolvedExcuseSrc}" class="thumb-img" />`
+                          : '<div style="font-size:9.5px;color:#888;">(Chưa tải được ảnh)</div>'
+                      }</div>`
                     : '',
                 ]
                   .filter(Boolean)
@@ -3903,7 +3942,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                     </button>
                                   </div>
                                   <div className="flex items-center gap-2">
-                                    <img
+                                    <ResolvedPhotoImg
                                       src={proxyPhoto}
                                       alt="Ảnh điểm danh hộ"
                                       onClick={() =>
@@ -3971,7 +4010,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                                   </div>
                                   {excusePhoto && (
                                     <div className="flex items-center gap-2 pt-1 border-t border-amber-200/60">
-                                      <img
+                                      <ResolvedPhotoImg
                                         src={excusePhoto}
                                         alt="Ảnh đơn"
                                         onClick={() =>
@@ -4446,7 +4485,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                 ) : (
                   <div className="space-y-2 p-2.5 bg-white rounded-xl border-2 border-[#D7DCCB]">
                     <div className="relative rounded-lg overflow-hidden border border-[#D7DCCB] h-32">
-                      <img
+                      <ResolvedPhotoImg
                         src={manualExcuseModal.photoBase64}
                         alt="Minh chứng"
                         className="w-full h-full object-cover"
@@ -4587,7 +4626,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
                       >
                         <div className="space-y-2">
                           <div className="relative rounded-xl overflow-hidden border border-[#D7DCCB] aspect-video bg-slate-100 group">
-                            <img
+                            <ResolvedPhotoImg
                               src={item.photo}
                               alt={item.studentName}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200 cursor-pointer"
