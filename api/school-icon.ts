@@ -37,16 +37,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const customPng = schoolId ? await renderSchoolPngIcon(schoolId, variant) : null;
     if (customPng) {
+      const hasVersion = Boolean(parsed.searchParams.get('v'));
+      const cacheHeader = hasVersion
+        ? 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+        : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400';
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Content-Length', String(customPng.length));
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader(
-        'Cache-Control',
-        parsed.searchParams.get('v')
-          ? 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
-          : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400'
-      );
+      res.setHeader('Cache-Control', cacheHeader);
+      res.setHeader('CDN-Cache-Control', cacheHeader);
+      res.setHeader('Vercel-CDN-Cache-Control', cacheHeader);
       if (req.method === 'HEAD') {
         res.end();
       } else {

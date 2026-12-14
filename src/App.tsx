@@ -193,7 +193,7 @@ export default function App() {
 
         if (hasMatchingTeacherSession) {
           const targetClass = urlLop || teacherAuth.activeClass || selectedLop;
-          syncTeacherClassContext(targetClass).then(() => {
+          syncTeacherClassContext(targetClass, false, { skipTodayAttendance: true }).then(() => {
             if (!cancelled) applyInitialClassSelection();
           });
         } else {
@@ -243,12 +243,17 @@ export default function App() {
       runSyncForCurrentRole();
     }
 
+    let lastResumeSyncAt = Date.now();
     const handleResumeSync = () => {
       if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastResumeSyncAt < 60_000) return;
+        lastResumeSyncAt = now;
         runSyncForCurrentRole();
       }
     };
     const handleOnlineSync = () => {
+      lastResumeSyncAt = Date.now();
       runSyncForCurrentRole();
     };
     window.addEventListener('visibilitychange', handleResumeSync);

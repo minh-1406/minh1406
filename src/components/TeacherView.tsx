@@ -417,7 +417,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
 
   useEffect(() => {
     if (!selectedLop) return;
-    void syncTeacherClassContext(selectedLop).then(() => {
+    void syncTeacherClassContext(selectedLop, false, { skipTodayAttendance: true }).then(() => {
       loadClassData();
       setDeviceBindings(getClassDeviceBindings(selectedLop));
     });

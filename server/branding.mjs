@@ -149,7 +149,7 @@ export function extractSchoolParamsFromUrl(urlStr) {
       }
     }
     if (!schoolId) {
-      const qSchool = parsed.searchParams.get('school');
+      const qSchool = parsed.searchParams.get('school') || parsed.searchParams.get('schoolId');
       if (qSchool) {
         schoolId = toSchoolSlug(qSchool);
       }
@@ -597,7 +597,7 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop, origin = '') {
   out = out.replace(/<meta\s+property="og:(?:url|site_name|image(?::[^"]*)?)"[^>]*>/gi, '');
   out = out.replace(/<meta\s+name="twitter:(?:title|description|image)"[^>]*>/gi, '');
 
-  const injectedHeadSnippet = [
+  const injectedMetaAndIcons = [
     hasCustomLogo
       ? `<link rel="preload" as="image" href="${escapeHtmlAttr(favIconPath)}" fetchpriority="high" />`
       : '',
@@ -616,12 +616,18 @@ export function injectSchoolMetaIntoHtml(html, meta, role, lop, origin = '') {
     `<meta name="twitter:title" content="${escapeHtmlAttr(fullTitle)}" />`,
     `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />`,
     `<meta name="twitter:image" content="${escapeHtmlAttr(ogImageHref)}" />`,
-    `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`,
   ]
     .filter(Boolean)
     .join('\n    ');
 
-  out = out.replace('</head>', `    ${injectedHeadSnippet}\n  </head>`);
+  const injectedBootScript = `<script>window.__INITIAL_SCHOOL_ID__=${JSON.stringify(meta.schoolId)};window.__INITIAL_SCHOOL_BRANDING__=${JSON.stringify(initialBrandingPayload)};</script>`;
+
+  if (/<\/title>/i.test(out)) {
+    out = out.replace(/<\/title>/i, `</title>\n    ${injectedMetaAndIcons}`);
+  } else {
+    out = out.replace('</head>', `    ${injectedMetaAndIcons}\n  </head>`);
+  }
+  out = out.replace('</head>', `    ${injectedBootScript}\n  </head>`);
 
   // Inject an instant 0ms branded first-paint splash inside #root so scanning any QR/link
   // immediately displays the school's own logo & name before the JS bundle finishes hydrating.

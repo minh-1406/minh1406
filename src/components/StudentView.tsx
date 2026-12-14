@@ -12,6 +12,7 @@ import {
   History,
   ShieldAlert,
   Lock,
+  RefreshCw,
 } from 'lucide-react';
 import {
   getLopList,
@@ -58,6 +59,7 @@ import {
   syncSaveSingleStudentRecord,
   syncStudentClassData,
   syncSchoolSecuritySettings,
+  syncStudentTodayCheckin,
   syncStudentSelfCheckins,
   syncGetDayData,
   syncAppendClassLog,
@@ -147,6 +149,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   // Excuse History
   const [excuseHistory, setExcuseHistory] = useState<any[]>([]);
+  const [isLoadingExcuseHistory, setIsLoadingExcuseHistory] = useState<boolean>(false);
 
   // EXIF Date Verification Helper for Anti-Cheat Photo
   const verifyPhotoExifDate = verifyPhotoExifDateSafe;
@@ -818,7 +821,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
     let cancelled = false;
     setIsCheckingDevice(true);
     const timer = setTimeout(async () => {
-      syncStudentSelfCheckins(selectedLop, cleanId);
+      void syncStudentTodayCheckin(selectedLop, cleanId).then(() => {
+        if (!cancelled) updateInfoAndMatchStudent();
+      });
       if (isCurrentStudentMonitor) {
         const cfg = getEffectiveClassConfig(selectedLop);
         const today = localDateKey();
@@ -2879,14 +2884,34 @@ export const StudentView: React.FC<StudentViewProps> = ({
       {/* Card 4: Lịch sử & Kết quả duyệt đơn */}
       {selectedLop && resolvedStudentId && (
         <div className="bg-[#FBFAF5] border-[1.5px] border-[#D7DCCB] rounded-2xl p-5 sm:p-6 shadow-xs">
-          <h2 className="text-base font-bold text-[#1B241F] mb-4 flex items-center gap-2">
-            <History className="w-4 h-4 text-[#3E7C6B]" />
-            Kết quả duyệt đơn
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h2 className="text-base font-bold text-[#1B241F] flex items-center gap-2">
+              <History className="w-4 h-4 text-[#3E7C6B]" />
+              Kết quả duyệt đơn
+            </h2>
+            <button
+              type="button"
+              disabled={isLoadingExcuseHistory}
+              onClick={async () => {
+                if (!selectedLop || !resolvedStudentId || isLoadingExcuseHistory) return;
+                setIsLoadingExcuseHistory(true);
+                try {
+                  await syncStudentSelfCheckins(selectedLop, resolvedStudentId, true);
+                  updateInfoAndMatchStudent();
+                } finally {
+                  setIsLoadingExcuseHistory(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3E7C6B]/40 bg-white hover:bg-[#E1EEE8]/60 text-xs font-semibold text-[#245346] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingExcuseHistory ? 'animate-spin' : ''}`} />
+              <span>{isLoadingExcuseHistory ? 'Đang tải...' : 'Tải lịch sử từ máy chủ'}</span>
+            </button>
+          </div>
           
           {excuseHistory.length === 0 ? (
             <p className="text-sm text-[#5B6A61] italic">
-              Bạn chưa có đơn xin phép nào được ghi nhận.
+              Chưa có đơn xin phép nào trên thiết bị này. Nếu bạn từng gửi đơn trước đó, bấm "Tải lịch sử từ máy chủ" để xem trạng thái duyệt.
             </p>
           ) : (
             <div className="space-y-3">

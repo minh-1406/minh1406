@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
@@ -13,6 +14,30 @@
       "includeFiles": "{firebase-applet-config.json,public/**}"
     }
   },
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "query",
+          "key": "school"
+        }
+      ],
+      "destination": "/s/:school",
+      "permanent": false
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "query",
+          "key": "schoolId"
+        }
+      ],
+      "destination": "/s/:schoolId",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/school-manifest.webmanifest",
