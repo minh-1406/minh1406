@@ -833,7 +833,7 @@ export function getClassConfig(lop: string): ClassConfig | null {
 
 export function getEffectiveClassConfig(lop: string): ClassConfig | null {
   const cfg = getClassConfig(lop);
-  if (cfg && (cfg.lat !== 0 || cfg.enableExtraShift)) {
+  if (cfg && (cfg.lat !== 0 || cfg.lng !== 0)) {
     return cfg;
   }
   const schoolGps = getSchoolDefaultGps();
@@ -1568,15 +1568,21 @@ export function buildClassConfigForShift(
   const rawPreset = shift === 'afternoon' ? schedules.afternoon : schedules.morning;
   const fallback = shift === 'afternoon' ? DEFAULT_SHIFT_SCHEDULES.afternoon : DEFAULT_SHIFT_SCHEDULES.morning;
   const preset = normalizeShiftPreset(rawPreset, fallback);
-  const defaultGps = !existingCfg ? getSchoolDefaultGps() : null;
+  const hasExistingGps = Boolean(
+    existingCfg &&
+      typeof existingCfg.lat === 'number' &&
+      typeof existingCfg.lng === 'number' &&
+      (existingCfg.lat !== 0 || existingCfg.lng !== 0)
+  );
+  const defaultGps = !hasExistingGps ? getSchoolDefaultGps() : null;
   return {
     ...(existingCfg || {}),
-    lat: typeof existingCfg?.lat === 'number' ? existingCfg.lat : defaultGps?.lat ?? 0,
-    lng: typeof existingCfg?.lng === 'number' ? existingCfg.lng : defaultGps?.lng ?? 0,
+    lat: hasExistingGps ? existingCfg!.lat : defaultGps?.lat ?? 0,
+    lng: hasExistingGps ? existingCfg!.lng : defaultGps?.lng ?? 0,
     radius:
-      existingCfg?.radius && existingCfg.radius > 0
+      hasExistingGps && existingCfg?.radius && existingCfg.radius > 0
         ? existingCfg.radius
-        : defaultGps?.radius ?? 80,
+        : defaultGps?.radius ?? (existingCfg?.radius && existingCfg.radius > 0 ? existingCfg.radius : 80),
     startTime: preset.startTime,
     endTime: preset.endTime,
     excuseDeadline: preset.excuseDeadline,

@@ -237,9 +237,17 @@ export const AdminGpsConfigModal: React.FC<AdminGpsConfigModalProps> = ({
           );
         },
       });
-      await syncBatchApplyClassGps([
+      const singleRes = await syncBatchApplyClassGps([
         { lop, lat: fix.lat, lng: fix.lng, radius: cleanRadius },
       ]);
+      if (!singleRes.cloudSynced) {
+        setErrorMsg(
+          singleRes.quotaExceeded
+            ? `Chưa lưu được GPS lớp ${lop} lên máy chủ vì cơ sở dữ liệu đã chạm giới hạn miễn phí trong ngày (sẽ tự đặt lại sau 15:00 giờ VN). Tọa độ hiện mới lưu tạm trên máy này — vui lòng bấm lưu lại sau khi hạn mức được mở lại.`
+            : `Không thể lưu GPS lớp ${lop} lên máy chủ (mất mạng hoặc lỗi kết nối). Vui lòng kiểm tra mạng và bấm lưu lại để tránh mất cấu hình vào hôm sau.`
+        );
+        return;
+      }
       const msg = `Đã đo đa điểm (${fix.samplesCollected} mẫu, ±${fix.accuracy}m) và lưu GPS riêng cho lớp ${lop}: ${fix.lat.toFixed(6)}, ${fix.lng.toFixed(6)} (bán kính ${cleanRadius}m).`;
       setLocStatusMsg(msg);
       setSuccessMsg(msg);
@@ -315,8 +323,15 @@ export const AdminGpsConfigModal: React.FC<AdminGpsConfigModalProps> = ({
         : null;
 
       if (chosenLops.length === 0) {
+        let savedOk = true;
         if (defaultPayload) {
-          await syncSaveSchoolDefaultGps(defaultPayload);
+          savedOk = await syncSaveSchoolDefaultGps(defaultPayload);
+        }
+        if (!savedOk) {
+          setErrorMsg(
+            'Chưa lưu được GPS mặc định lên máy chủ (có thể hệ thống đã hết hạn mức miễn phí trong ngày hoặc mất kết nối mạng). Vui lòng lưu lại khi máy chủ sẵn sàng để không bị mất cấu hình vào hôm sau.'
+          );
+          return;
         }
         const msg = `Đã lưu tọa độ GPS mặc định toàn trường (${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)} • bán kính ${parsed.radius}m). Các lớp tạo mới sẽ tự động áp dụng tọa độ này.`;
         setSuccessMsg(msg);
@@ -330,7 +345,15 @@ export const AdminGpsConfigModal: React.FC<AdminGpsConfigModalProps> = ({
           radius: parsed.radius,
         }));
         const res = await syncBatchApplyClassGps(targets, defaultPayload);
-        const msg = `Đã áp dụng đồng bộ GPS (${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)} • bán kính ${parsed.radius}m) cho ${res.updatedCount}/${classList.length} lớp${saveAsDefault ? ' và lưu làm GPS mặc định toàn trường' : ''}. Khung giờ điểm danh & lịch trái buổi của các lớp được giữ nguyên.`;
+        if (!res.cloudSynced) {
+          setErrorMsg(
+            res.quotaExceeded
+              ? 'Chưa lưu được cấu hình GPS lên máy chủ vì cơ sở dữ liệu đã chạm giới hạn miễn phí trong ngày (sẽ tự đặt lại sau 15:00 giờ VN). Hiện mới lưu tạm trên trình duyệt này và sẽ bị mất khi mở lại hôm sau — vui lòng bấm "Lưu & Áp dụng" lại sau khi hạn mức mở lại.'
+              : 'Chưa lưu được cấu hình GPS lên máy chủ do lỗi kết nối mạng. Vui lòng kiểm tra Internet và bấm "Lưu & Áp dụng" lại.'
+          );
+          return;
+        }
+        const msg = `Đã áp dụng đồng bộ GPS lên máy chủ (${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)} • bán kính ${parsed.radius}m) cho ${res.updatedCount}/${classList.length} lớp${saveAsDefault ? ' và lưu làm GPS mặc định toàn trường' : ''}. Khung giờ điểm danh & lịch trái buổi của các lớp được giữ nguyên.`;
         setSuccessMsg(msg);
         setRefreshTick((t) => t + 1);
         onSaved(msg);

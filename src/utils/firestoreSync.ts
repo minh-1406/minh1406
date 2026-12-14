@@ -3043,7 +3043,7 @@ export async function syncSaveSchoolAttendanceStart(cfg: SchoolAttendanceStart):
 export async function syncBatchApplyClassShiftSchedules(
   assignments: Array<{ lop: string; shift: AttendanceShift }>,
   schedules: SchoolShiftSchedules
-): Promise<{ updatedCount: number }> {
+): Promise<{ updatedCount: number; cloudSynced: boolean; quotaExceeded?: boolean }> {
   const schoolId = getSchoolId();
   const payload: SchoolShiftSchedules = {
     ...schedules,
@@ -3059,6 +3059,7 @@ export async function syncBatchApplyClassShiftSchedules(
     const nextCfg = buildClassConfigForShift(getClassConfig(clean), item.shift, payload);
     setClassConfig(clean, nextCfg);
     invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`studentClassMeta:${schoolId}:${slug}`);
     pendingConfigs.push({ lop: clean, slug, cfg: nextCfg });
   }
 
@@ -3077,10 +3078,15 @@ export async function syncBatchApplyClassShiftSchedules(
       await batch.commit();
     }
     invalidateSyncCache(`allSchool:${schoolId}`);
-    return { updatedCount: pendingConfigs.length };
+    invalidateSyncCache(`allSchoolStatic:${schoolId}`);
+    return { updatedCount: pendingConfigs.length, cloudSynced: true };
   } catch (e) {
     logFirestoreIssue('Error batch applying class shift schedules to Firestore', e);
-    return { updatedCount: pendingConfigs.length };
+    return {
+      updatedCount: pendingConfigs.length,
+      cloudSynced: false,
+      quotaExceeded: isQuotaExceededError(e),
+    };
   }
 }
 
@@ -3101,6 +3107,7 @@ export async function syncSaveSchoolDefaultGps(gps: SchoolDefaultGps): Promise<b
     await setDoc(cols.securityRef, { defaultGps: normalized }, { merge: true });
     invalidateSyncCache(`security:${schoolId}`);
     invalidateSyncCache(`allSchool:${schoolId}`);
+    invalidateSyncCache(`allSchoolStatic:${schoolId}`);
     return true;
   } catch (e) {
     logFirestoreIssue('Error saving defaultGps to Firestore', e);
@@ -3116,7 +3123,7 @@ export async function syncSaveSchoolDefaultGps(gps: SchoolDefaultGps): Promise<b
 export async function syncBatchApplyClassGps(
   targets: Array<{ lop: string; lat: number; lng: number; radius: number }>,
   schoolDefaultGps?: SchoolDefaultGps | null
-): Promise<{ updatedCount: number }> {
+): Promise<{ updatedCount: number; cloudSynced: boolean; quotaExceeded?: boolean }> {
   const schoolId = getSchoolId();
   const normalizedDefault = schoolDefaultGps
     ? normalizeSchoolDefaultGps({ ...schoolDefaultGps, updatedAt: Date.now() })
@@ -3138,6 +3145,7 @@ export async function syncBatchApplyClassGps(
     );
     setClassConfig(clean, nextCfg);
     invalidateSyncCache(`studentClass:${schoolId}:${slug}`);
+    invalidateSyncCache(`studentClassMeta:${schoolId}:${slug}`);
     pendingConfigs.push({ lop: clean, slug, cfg: nextCfg });
   }
 
@@ -3157,10 +3165,15 @@ export async function syncBatchApplyClassGps(
       await batch.commit();
     }
     invalidateSyncCache(`allSchool:${schoolId}`);
-    return { updatedCount: pendingConfigs.length };
+    invalidateSyncCache(`allSchoolStatic:${schoolId}`);
+    return { updatedCount: pendingConfigs.length, cloudSynced: true };
   } catch (e) {
     logFirestoreIssue('Error batch applying class GPS to Firestore', e);
-    return { updatedCount: pendingConfigs.length };
+    return {
+      updatedCount: pendingConfigs.length,
+      cloudSynced: false,
+      quotaExceeded: isQuotaExceededError(e),
+    };
   }
 }
 
